@@ -8,10 +8,10 @@ import com.example.ble.AndroidBleProvisioner
 import com.example.ble.BleProvisioner
 import com.example.config.ThresholdsConfig
 import com.example.data.DeviceCacheMeta
-import com.example.data.FirebaseRepository
-import com.example.data.FirebaseRestClient
 import com.example.data.LocalReadingsCache
 import com.example.data.PrefsStore
+import com.example.data.SupabaseRepository
+import com.example.data.SupabaseRestClient
 import com.example.i18n.AppLanguage
 import com.example.model.AppScreen
 import com.example.model.BleConnectionAck
@@ -80,7 +80,7 @@ data class BatterySafeUiState(
 class BatterySafeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = PrefsStore(application)
-    private val repository = FirebaseRepository(application)
+    private val repository = SupabaseRepository()
     private val cache = LocalReadingsCache(application)
     private val bleProvisioner: BleProvisioner = AndroidBleProvisioner(application)
     private val emergencyNotifier = EmergencyNotifier(application)
@@ -335,7 +335,7 @@ class BatterySafeViewModel(application: Application) : AndroidViewModel(applicat
         }
         val range = _uiState.value.selectedRange
         val computed = withContext(Dispatchers.Default) {
-            FirebaseRestClient.computeChartSeries(readings, range)
+            SupabaseRestClient.computeChartSeries(readings, range)
         }
         _uiState.update {
             it.copy(
@@ -358,92 +358,62 @@ class BatterySafeViewModel(application: Application) : AndroidViewModel(applicat
                 recomputeAndPublishReadings(cached, device.name)
             }
 
-            val nowHour = FirebaseRestClient.currentUtcHourStartSec()
-            val fourteenDaysAgoHour = nowHour - LocalReadingsCache.RETENTION_SECONDS
-            val last24hHour = nowHour - 24L * 3600L
-
-            if (cached.isNotEmpty() && meta?.hasFullHistory == true) {
-                syncIncremental(uid, device)
-                startCurrentHourLiveObserver(uid, device)
-                return@launch
+            val nowSec = System.currentTimeMillis() / 1000L
+            val sinceSec = if (cached.isNotEmpty() && meta?.hasFullHistory == true) {
+                cached.last().tsEpochSec
+            } else {
+                nowSec - LocalReadingsCache.RETENTION_SECONDS
             }
 
-            // First load: fetch last 24h first
-            var newestStart = 0L
             runCatching {
-                val (recent, newest) = repository.fetchHoursWindow(
+                val rows = repository.fetchReadingsSince(
                     uid = uid,
                     deviceId = device.deviceId,
-                    minStartSec = last24hHour
+                    sinceEpochSec = sinceSec
                 )
-                newestStart = newest
-                val merged = cache.upsertReadings(device.deviceId, recent)
-                recomputeAndPublishReadings(merged, device.name)
-            }
-
-            // Backfill remaining 14 days in 3-day chunks
-            val chunkSeconds = 3L * 86400L
-            val totalSpan = (last24hHour - fourteenDaysAgoHour).coerceAtLeast(1L)
-            var cursorStart = fourteenDaysAgoHour
-            _uiState.update { it.copy(backfillPercent = 5) }
-
-            while (isActive && cursorStart < last24hHour) {
-                val chunkEnd = minOf(last24hHour, cursorStart + chunkSeconds)
-                runCatching {
-                    val (chunkRows, _) = repository.fetchHoursWindow(
-                        uid = uid,
-                        deviceId = device.deviceId,
-                        minStartSec = cursorStart,
-                        maxStartExclusiveSec = chunkEnd
-                    )
-                    if (chunkRows.isNotEmpty()) {
-                        val merged = cache.upsertReadings(device.deviceId, chunkRows)
-                        recomputeAndPublishReadings(merged, device.name)
-                    }
+                val merged = if (rows.isNotEmpty()) {
+                    cache.upsertReadings(device.deviceId, rows)
+                } else {
+                    cached
                 }
-                cursorStart = chunkEnd
-                val pct = (((cursorStart - fourteenDaysAgoHour).toDouble() / totalSpan) * 100.0)
-                    .toInt()
-                    .coerceIn(0, 100)
-                _uiState.update { it.copy(backfillPercent = pct) }
+                cache.setMeta(
+                    device.deviceId,
+                    DeviceCacheMeta(
+                        newestHourStart = merged.lastOrNull()?.tsEpochSec ?: nowSec,
+                        hasFullHistory = true
+                    )
+                )
+                recomputeAndPublishReadings(merged, device.name)
+            }.onFailure {
+                _uiState.update { it.copy(chartLoading = false) }
             }
 
-            cache.setMeta(
-                device.deviceId,
-                DeviceCacheMeta(
-                    newestHourStart = maxOf(newestStart, nowHour),
-                    hasFullHistory = true
-                )
-            )
             _uiState.update { it.copy(backfillPercent = null, chartLoading = false) }
             startCurrentHourLiveObserver(uid, device)
         }
     }
 
     private suspend fun syncIncremental(uid: String, device: Device) {
-        val meta = cache.getMeta(device.deviceId)
-        val nowHour = FirebaseRestClient.currentUtcHourStartSec()
-        val startFrom = if (meta != null && meta.newestHourStart > 0L) {
-            minOf(meta.newestHourStart, nowHour - 3600L)
-        } else {
-            nowHour - 24L * 3600L
-        }
+        val nowSec = System.currentTimeMillis() / 1000L
+        val sinceSec = allCachedReadings.lastOrNull()?.tsEpochSec ?: (nowSec - 24L * 3600L)
 
         runCatching {
-            val (rows, newestStart) = repository.fetchHoursWindow(
+            val rows = repository.fetchReadingsSince(
                 uid = uid,
                 deviceId = device.deviceId,
-                minStartSec = startFrom
+                sinceEpochSec = sinceSec
             )
-            val merged = cache.upsertReadings(device.deviceId, rows)
-            cache.setMeta(
-                device.deviceId,
-                DeviceCacheMeta(
-                    newestHourStart = maxOf(meta?.newestHourStart ?: 0L, newestStart, nowHour),
-                    hasFullHistory = meta?.hasFullHistory ?: false
+            if (rows.isNotEmpty()) {
+                val merged = cache.upsertReadings(device.deviceId, rows)
+                cache.setMeta(
+                    device.deviceId,
+                    DeviceCacheMeta(
+                        newestHourStart = merged.lastOrNull()?.tsEpochSec ?: nowSec,
+                        hasFullHistory = true
+                    )
                 )
-            )
-            recomputeAndPublishReadings(merged, device.name)
+                recomputeAndPublishReadings(merged, device.name)
+            }
         }
     }
 
@@ -451,45 +421,40 @@ class BatterySafeViewModel(application: Application) : AndroidViewModel(applicat
         liveObserverJob?.cancel()
         if (!isForeground || uid.isBlank()) return
         liveObserverJob = viewModelScope.launch {
-            while (isActive && isForeground) {
-                val hourStart = FirebaseRestClient.currentUtcHourStartSec()
-                val hourDocId = FirebaseRestClient.formatUtcHourDocId(hourStart)
-                val nextHourMs = (hourStart + 3600L) * 1000L
-
-                val hourRolloverWatcher = launch {
-                    val waitMs = (nextHourMs - System.currentTimeMillis() + 1_500L).coerceAtLeast(1_000L)
-                    delay(waitMs)
+            val initialSince = allCachedReadings.lastOrNull()?.tsEpochSec
+                ?: (System.currentTimeMillis() / 1000L - 3600L)
+            repository.observeLiveReadings(uid, device.deviceId, initialSince)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    _uiState.update { it.copy(isRealtimeConnected = false) }
                 }
-
-                val streamJob = launch {
-                    repository.observeCurrentHourReadings(uid, device.deviceId, hourDocId)
-                        .catch { error ->
-                            if (error is CancellationException) throw error
-                            _uiState.update { it.copy(isRealtimeConnected = false) }
-                        }
-                        .collect { rows ->
-                            _uiState.update { it.copy(isRealtimeConnected = true) }
-                            if (rows.isNotEmpty()) {
-                                val merged = cache.upsertReadings(device.deviceId, rows)
-                                recomputeAndPublishReadings(merged, device.name)
-                            }
-                        }
+                .collect { rows ->
+                    _uiState.update { it.copy(isRealtimeConnected = true) }
+                    if (rows.isNotEmpty()) {
+                        val merged = cache.upsertReadings(device.deviceId, rows)
+                        recomputeAndPublishReadings(merged, device.name)
+                    }
                 }
-
-                hourRolloverWatcher.join()
-                streamJob.cancel()
-            }
         }
     }
 
     fun selectTimeRange(range: TimeRange) {
         if (_uiState.value.selectedRange == range) return
         _uiState.update { it.copy(selectedRange = range) }
+        val uid = _uiState.value.currentUid
+        val device = _uiState.value.activeDevice
         viewModelScope.launch {
-            val computed = withContext(Dispatchers.Default) {
-                FirebaseRestClient.computeChartSeries(allCachedReadings, range)
+            val localComputed = withContext(Dispatchers.Default) {
+                SupabaseRestClient.computeChartSeries(allCachedReadings, range)
             }
-            _uiState.update { it.copy(chartReadings = computed) }
+            _uiState.update { it.copy(chartReadings = localComputed) }
+            if (uid != null && device != null) {
+                runCatching {
+                    repository.fetchChartSeries(uid, device.deviceId, range)
+                }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { serverPoints ->
+                    _uiState.update { it.copy(chartReadings = serverPoints) }
+                }
+            }
         }
     }
 
@@ -739,15 +704,15 @@ class BatterySafeViewModel(application: Application) : AndroidViewModel(applicat
 
                 var firstReading: Reading? = null
                 val startMs = System.currentTimeMillis()
+                val lookbackSec = (startMs / 1000L) - 120L
                 while (firstReading == null && isActive) {
-                    val hourStart = FirebaseRestClient.currentUtcHourStartSec()
-                    val (rows, _) = runCatching {
-                        repository.fetchHoursWindow(
+                    val rows = runCatching {
+                        repository.fetchReadingsSince(
                             uid = uid,
                             deviceId = claimedDevice.deviceId,
-                            minStartSec = hourStart
+                            sinceEpochSec = lookbackSec
                         )
-                    }.getOrDefault(emptyList<Reading>() to 0L)
+                    }.getOrDefault(emptyList())
 
                     if (rows.isNotEmpty()) {
                         firstReading = rows.last()

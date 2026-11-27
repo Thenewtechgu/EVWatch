@@ -1,11 +1,14 @@
 package com.example
 
+import com.example.config.BleConfig
 import com.example.config.ThresholdsConfig
-import com.example.data.FirebaseRestClient
+import com.example.data.SupabaseRestClient
 import com.example.model.Reading
 import com.example.model.SafetyLevel
 import com.example.model.TimeRange
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThresholdsAndParserTest {
@@ -30,10 +33,10 @@ class ThresholdsAndParserTest {
     }
 
     @Test
-    fun utcHourFormattingAndLocalAggregationWork() {
-        val bucketSec = FirebaseRestClient.currentUtcHourStartSec(1764144123L)
-        assertEquals(1764144000L, bucketSec)
-        assertEquals("2025112608", FirebaseRestClient.formatUtcHourDocId(bucketSec))
+    fun isoTimestampParsingAndLocalAggregationWork() {
+        assertEquals(1764144000L, SupabaseRestClient.parseIsoTimestampToEpochSec("2025-11-26T08:00:00Z"))
+        assertEquals(1764144000L, SupabaseRestClient.parseIsoTimestampToEpochSec("2025-11-26T08:00:00.123456+00:00"))
+        assertEquals(1764144000L, SupabaseRestClient.parseIsoTimestampToEpochSec("2025-11-26T15:00:00+07:00"))
 
         val rows = listOf(
             Reading(
@@ -60,7 +63,7 @@ class ThresholdsAndParserTest {
             )
         )
 
-        val daily = FirebaseRestClient.computeChartSeries(
+        val daily = SupabaseRestClient.computeChartSeries(
             readings = rows,
             range = TimeRange.DAY,
             nowSec = 1764144030L
@@ -99,5 +102,16 @@ class ThresholdsAndParserTest {
         assertEquals(0f, ThresholdsConfig.healthProgress(null), 0.001f)
         assertEquals(0.94f, ThresholdsConfig.healthProgress(94.0), 0.001f)
         assertEquals(1f, ThresholdsConfig.healthProgress(120.0), 0.001f)
+    }
+
+    @Test
+    fun bleScanFilterMatchesEvWatchPrefixCaseInsensitive() {
+        assertTrue(BleConfig.isEvWatchDeviceName("EVWatch-A1B2C3"))
+        assertTrue(BleConfig.isEvWatchDeviceName("evwatch-010203"))
+        assertTrue(BleConfig.isEvWatchDeviceName("  EVWatch "))
+        assertFalse(BleConfig.isEvWatchDeviceName(null))
+        assertFalse(BleConfig.isEvWatchDeviceName(""))
+        assertFalse(BleConfig.isEvWatchDeviceName("Galaxy Watch6"))
+        assertFalse(BleConfig.isEvWatchDeviceName("JBL Flip 6"))
     }
 }

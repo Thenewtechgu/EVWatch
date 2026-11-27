@@ -91,6 +91,11 @@ object ThresholdsConfig {
 }
 
 object BleConfig {
+    const val DEVICE_NAME_PREFIX = "EVWatch"
+
+    fun isEvWatchDeviceName(name: String?): Boolean =
+        !name.isNullOrBlank() && name.trim().startsWith(DEVICE_NAME_PREFIX, ignoreCase = true)
+
     // Replace these placeholder UUIDs with your ESP32 GATT service/characteristic UUIDs
     const val SERVICE_UUID = "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
     const val CHAR_WIFI_LIST_UUID = "beb5483e-36e1-4688-b7f5-ea07361b26a8"
