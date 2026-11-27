@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "Device": {
+      "title": "Device",
+      "description": "An ESP32 BatterySafe monitor claimed by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Human-friendly device name displayed in the app."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set by claimDevice Cloud Function."
+        }
+      },
+      "required": ["name", "createdAt"]
+    },
+    "HourBucket": {
+      "title": "HourBucket",
+      "description": "One UTC-hour bucket document (yyyyMMddHH) aggregating 10-second sensor readings under a map keyed by epoch seconds.",
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "number",
+          "description": "UTC hour start timestamp in epoch seconds."
+        },
+        "expireAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "TTL expiration timestamp (start + 14 days + 1 hour)."
+        },
+        "readings": {
+          "type": "object",
+          "description": "Map of epoch_seconds -> [r_temp, temp, mq135, tvocs, status]."
+        }
+      },
+      "required": ["start", "expireAt", "readings"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push subscription registered via savePushSubscription Cloud Function.",
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "Web Push endpoint HTTPS URL."
+        },
+        "p256dh": {
+          "type": "string",
+          "description": "Client public encryption key."
+        },
+        "auth": {
+          "type": "string",
+          "description": "Client authentication secret."
+        },
+        "lang": {
+          "type": "string",
+          "enum": ["vi", "en"],
+          "description": "Preferred alert notification language."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["endpoint", "p256dh", "auth", "lang", "updatedAt"]
+    },
+    "DeviceKey": {
+      "title": "DeviceKey",
+      "description": "Server-only mapping of deviceId to ownerUid and SHA-256 hash of ESP32 X-API-Key.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the device owner."
+        },
+        "keyHash": {
+          "type": "string",
+          "description": "Hex-encoded SHA-256 hash of the device ingestion key."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on claim."
+        }
+      },
+      "required": ["ownerUid", "keyHash", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Paired BatterySafe ESP32 devices owned by userId (client read-only; written by Cloud Functions)."
+    },
+    "/users/{userId}/devices/{deviceId}/hours/{hourId}": {
+      "schema": { "$ref": "#/entities/HourBucket" },
+      "description": "Hourly telemetry buckets owned by userId (client read-only; written by ingest Cloud Function)."
+    },
+    "/users/{userId}/pushSubscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Web Push subscriptions for emergency alerts owned by userId (client read-only; written by Cloud Functions)."
+    },
+    "/deviceKeys/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceKey" },
+      "description": "Server-only ESP32 API key hashes; all client access denied."
+    }
+  }
+}

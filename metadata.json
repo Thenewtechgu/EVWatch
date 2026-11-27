@@ -1,0 +1,6 @@
+{
+  "name": "BatterySafe",
+  "description": "Mobile-first lithium-ion e-bike battery safety monitor with real-time Firebase telemetry, threshold alerts, and BLE WiFi provisioning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
