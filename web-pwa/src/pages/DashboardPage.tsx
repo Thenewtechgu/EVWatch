@@ -1,299 +1,185 @@
-import { useEffect, useRef, useState } from "react";
-import { BellRing, RefreshCw, Settings, WifiOff, X } from "lucide-react";
-import { StatusCards } from "../components/StatusCards";
-import { TelemetryChart } from "../components/TelemetryChart";
-import { THRESHOLDS } from "../config/thresholds";
+import { useEffect, useState } from "react";
+import { signOut, type User } from "firebase/auth";
+import { Activity, Battery, Gauge, RefreshCw, Thermometer, Wind, Zap } from "lucide-react";
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Header } from "../components";
 import { useI18n } from "../i18n/I18nContext";
-import {
-  getActivePushSubscription,
-  isVapidConfigured,
-  isWebPushSupported,
-  subscribeToEmergencyPush,
-} from "../lib/pushNotifications";
-import { startDeviceTelemetrySync } from "../lib/telemetrySync";
-import type { ChartMetric, Device, Reading, TimeRange } from "../types";
+import { web } from "../i18n/web";
+import { auth } from "../lib/firebase";
+import { chart, listDevices, telemetryConfigured } from "../lib/telemetry";
+import type { Device, Range, Reading } from "../types";
 
-interface DashboardPageProps {
-  userId: string;
-  device: Device;
-  onOpenSettings: () => void;
-}
+const ranges: Range[] = ["hour", "day", "week", "two_weeks"];
+const metrics = [
+  { field: "temp", label: "battery", unit: "°C", icon: Thermometer },
+  { field: "r_temp", label: "ambient", unit: "°C", icon: Thermometer },
+  { field: "mq135", label: "gas", unit: "", icon: Wind },
+  { field: "tvocs", label: "voc", unit: "ppb", icon: Wind },
+  { field: "voltage", label: "voltage", unit: "V", icon: Zap },
+  { field: "current", label: "current", unit: "A", icon: Gauge },
+  { field: "health", label: "health", unit: "%", icon: Battery },
+] as const;
 
-export function DashboardPage({ userId, device, onOpenSettings }: DashboardPageProps) {
-  const { lang, t } = useI18n();
-  const [allReadings, setAllReadings] = useState<Reading[]>([]);
-  const [latestReading, setLatestReading] = useState<Reading | null>(null);
-  const [chartReadings, setChartReadings] = useState<Reading[]>([]);
-  const [chartLoading, setChartLoading] = useState(true);
-  const [backfillPercent, setBackfillPercent] = useState<number | null>(null);
-  const [range, setRange] = useState<TimeRange>("hour");
-  const [metric, setMetric] = useState<ChartMetric>("tvocs");
-  const [secondsAgo, setSecondsAgo] = useState<number | null>(null);
-  const [isRealtimeLive, setIsRealtimeLive] = useState(false);
-  const [showPushPrompt, setShowPushPrompt] = useState(false);
-  const [pushSubscribing, setPushSubscribing] = useState(false);
-  const [syncNonce, setSyncNonce] = useState(0);
+function useSeries(user: User, device: string, range: Range, refresh: number) {
+  const [state, setState] = useState<{ points?: Reading[]; error: boolean }>({ error: false });
 
-  const workerRef = useRef<Worker | null>(null);
-  const workerReqIdRef = useRef(0);
-
-  // Start IndexedDB-first sync + backfill + current-hour onSnapshot listener
-  useEffect(() => {
-    setChartLoading(true);
-    const stop = startDeviceTelemetrySync(userId, device.id, {
-      onReadingsUpdated: (readings, latest) => {
-        setAllReadings(readings);
-        setLatestReading(latest);
-        setChartLoading(false);
-      },
-      onBackfillProgress: (pct) => {
-        setBackfillPercent(pct);
-      },
-      onLiveStateChanged: (live) => {
-        setIsRealtimeLive(live);
-      },
-    });
-    return stop;
-  }, [userId, device.id, syncNonce]);
-
-  // Spawn dedicated Web Worker for chart slicing & averaging (zero network calls on range switch)
-  useEffect(() => {
-    const worker = new Worker(new URL("../workers/chartWorker.ts", import.meta.url), {
-      type: "module",
-    });
-    worker.onmessage = (event: MessageEvent<{ id: number; readings: Reading[] }>) => {
-      if (event.data.id === workerReqIdRef.current) {
-        setChartReadings(event.data.readings);
-      }
-    };
-    workerRef.current = worker;
-    return () => {
-      worker.terminate();
-      workerRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!workerRef.current) return;
-    const reqId = ++workerReqIdRef.current;
-    workerRef.current.postMessage({
-      id: reqId,
-      readings: allReadings,
-      range,
-      nowSec: Math.floor(Date.now() / 1000),
-    });
-  }, [allReadings, range, metric]);
-
-  // Check whether to show emergency Web Push opt-in prompt
   useEffect(() => {
     let active = true;
-    async function checkPush() {
-      if (!isWebPushSupported() || !isVapidConfigured()) return;
-      if (Notification.permission === "denied") return;
-      const sub = await getActivePushSubscription();
-      if (active && !sub) {
-        setShowPushPrompt(true);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function update() {
+      try {
+        const points = await chart(user, device, range, controller.signal);
+        if (active) setState({ points, error: false });
+      } catch {
+        if (active) setState((previous) => ({ ...previous, error: true }));
+      } finally {
+        if (active) timer = setTimeout(update, 30_000);
       }
     }
-    checkPush();
+    void update();
     return () => {
       active = false;
+      controller.abort();
+      clearTimeout(timer);
     };
-  }, []);
+  }, [user, device, range, refresh]);
+  return state;
+}
 
-  async function handleEnablePush() {
-    setPushSubscribing(true);
-    try {
-      await subscribeToEmergencyPush(lang);
-      setShowPushPrompt(false);
-    } catch {
-      setShowPushPrompt(false);
-    } finally {
-      setPushSubscribing(false);
-    }
-  }
+type Controls = ReturnType<typeof useSeries>;
 
-  // Relative "last updated X seconds ago" ticker + 60s offline threshold (ts is Unix epoch seconds)
-  useEffect(() => {
-    const updateTicker = () => {
-      if (!latestReading) {
-        setSecondsAgo(null);
-        return;
-      }
-      const diff = Math.max(0, Math.floor(Date.now() / 1000) - latestReading.ts);
-      setSecondsAgo(diff);
-    };
-    updateTicker();
-    const timer = setInterval(updateTicker, 1000);
-    return () => clearInterval(timer);
-  }, [latestReading]);
+type Metric = (typeof metrics)[number]["field"];
+type HistoryControls = { range: Range; setRange: (range: Range) => void; metric: Metric; setMetric: (metric: Metric) => void };
 
-  const isOffline =
-    secondsAgo !== null && secondsAgo > THRESHOLDS.offlineTimeoutSeconds;
-
-  const ranges: Array<{ key: TimeRange; label: string }> = [
-    { key: "hour", label: t.rangeHour },
-    { key: "day", label: t.rangeDay },
-    { key: "week", label: t.rangeWeek },
-    { key: "two_weeks", label: t.rangeTwoWeeks },
-  ];
-
-  const metrics: Array<{ key: ChartMetric; label: string }> = [
-    { key: "tvocs", label: t.metricTvoc },
-    { key: "mq135", label: t.metricMq135 },
-    { key: "temperature", label: t.metricTemperature },
-  ];
+function History({ series, range, setRange, metric, setMetric }: HistoryControls & { series: Controls }) {
+  const { lang } = useI18n();
+  const c = web[lang];
+  const selected = metrics.find((m) => m.field === metric) ?? metrics[0];
+  const date = new Intl.DateTimeFormat(lang, range === "hour" || range === "day"
+    ? { hour: "2-digit", minute: "2-digit" }
+    : { month: "short", day: "numeric" });
+  const timeLabel = (value: number) => date.format(value * 1000);
+  const hasPoints = series.points?.some((point) => point[metric] != null || (metric === "temp" && point.r_temp != null));
 
   return (
-    <div className="h-[100dvh] flex flex-col max-w-5xl mx-auto px-3 py-2.5 gap-2.5 overflow-hidden">
-      {/* Compact Top Bar */}
-      <header className="flex items-center justify-between shrink-0">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h1 className="text-base sm:text-lg font-bold truncate">
-              {device.name}
-            </h1>
-            <span
-              className={`w-2 h-2 rounded-full ${
-                isRealtimeLive ? "bg-emerald-500" : "bg-slate-400"
-              }`}
-              title={t.realtimeLive}
-            />
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            {secondsAgo !== null && (
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                {secondsAgo < 60
-                  ? t.lastUpdatedSeconds(secondsAgo)
-                  : t.lastUpdatedMinutes(Math.floor(secondsAgo / 60))}
-              </span>
-            )}
-            {isOffline && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 border border-red-500/40 px-2 py-0.5 text-[11px] font-semibold text-red-600 dark:text-red-400">
-                <WifiOff className="w-3 h-3" />
-                {t.deviceOffline}
-              </span>
-            )}
-          </div>
+    <section className="panel history">
+      <div className="split history-header">
+        <h2>{c.history}</h2>
+        <label><span className="sr-only">{c.metric}</span>
+          <select value={metric} onChange={(event) => setMetric(event.target.value as typeof metric)}>
+            {metrics.map((m) => <option key={m.field} value={m.field}>{c[m.label]}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="range">{ranges.map((r) => <button key={r} onClick={() => setRange(r)} aria-pressed={range === r}>{c[r]}</button>)}</div>
+      {series.error && <p role="alert" className="error">{c.requestError}</p>}
+      {hasPoints ? (
+        <div className="chart" role="group" aria-label={c[selected.label]}>
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={series.points} margin={{ top: 15, right: 14, bottom: 6, left: 0 }}>
+              <CartesianGrid vertical={false} stroke="#2a3a33" />
+              <XAxis dataKey="ts_epoch" type="number" domain={["dataMin", "dataMax"]} tickFormatter={timeLabel} tick={{ fill: "#afc0b9", fontSize: 13 }} minTickGap={26} />
+              <YAxis width={57} tick={{ fill: "#afc0b9", fontSize: 13 }} domain={["auto", "auto"]} />
+              <Tooltip labelFormatter={(value) => timeLabel(Number(value))} contentStyle={{ background: "#16241f", borderColor: "#344a40", borderRadius: 8 }} formatter={(value: number) => [new Intl.NumberFormat(lang, { maximumFractionDigits: 2 }).format(value) + (selected.unit ? " " + selected.unit : "")]} />
+              <Legend />
+              <Line type="monotone" name={c[selected.label]} dataKey={selected.field} stroke="#74eec0" strokeWidth={2.5} dot={series.points!.length < 3} isAnimationActive={false} />
+              {metric === "temp" && <Line type="monotone" name={c.ambient} dataKey="r_temp" stroke="#83aaff" strokeWidth={2} dot={series.points!.length < 3} isAnimationActive={false} />}
+            </LineChart>
+          </ResponsiveContainer>
         </div>
+      ) : !series.error && <p className="empty" role="status">{series.points ? c.noReadings : c.loading}</p>}
+    </section>
+  );
+}
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setSyncNonce((n) => n + 1)}
-            className="p-2 rounded-xl hover:bg-slate-200/70 dark:hover:bg-slate-800"
-            aria-label="Refresh"
-          >
-            <RefreshCw className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="p-2 rounded-xl hover:bg-slate-200/70 dark:hover:bg-slate-800"
-            aria-label={t.settingsTitle}
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+function DeviceTelemetry({ user, device, refresh }: { user: User; device: string; refresh: number }) {
+  const { lang } = useI18n();
+  const c = web[lang];
+  const [range, setRange] = useState<Range>("hour");
+  const [metric, setMetric] = useState<Metric>("temp");
+  const historyControls = { range, setRange, metric, setMetric };
+  const recent = useSeries(user, device, "hour", refresh);
+  const latest = recent.points?.at(-1);
+  const status = latest?.status;
+  const statusLabel = status === 1 ? c.normal : status === 2 ? c.warning : status === 3 ? c.danger : c.unknown;
+  const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 2 });
+  const date = new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" });
+
+  return (
+    <>
+      <div className="split reading-meta">
+        <p role="status">{latest ? c.updated + " · " + date.format(latest.ts_epoch * 1000) : recent.error ? c.requestError : recent.points ? c.noRecent : c.loading}</p>
+        <span className="tag" data-status={status}>{statusLabel}</span>
+      </div>
+      {recent.error && latest && range !== "hour" && <p className="error" role="alert">{c.requestError}</p>}
+      <div className="metric-grid">
+        {metrics.map(({ field, label, unit, icon: Icon }) => {
+          const value = latest?.[field];
+          return <article className="panel metric" key={field}><Icon size={20} /><h2>{c[label]}</h2>
+            <strong>{value == null ? "—" : number.format(value)} {value != null && <small>{unit}</small>}</strong>
+          </article>;
+        })}
+      </div>
+      {range === "hour"
+        ? <History series={recent} {...historyControls} />
+        : <RangeHistory key={range} user={user} device={device} refresh={refresh} {...historyControls} />}
+    </>
+  );
+}
+
+function RangeHistory({ user, device, refresh, ...controls }: HistoryControls & { user: User; device: string; refresh: number }) {
+  const series = useSeries(user, device, controls.range, refresh);
+  return <History series={series} {...controls} />;
+}
+
+export function DashboardPage({ user }: { user: User }) {
+  const { lang } = useI18n();
+  const c = web[lang];
+  const [devices, setDevices] = useState<Device[]>();
+  const [device, setDevice] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [signOutFailed, setSignOutFailed] = useState(false);
+  useEffect(() => {
+    if (!telemetryConfigured) return;
+    const controller = new AbortController();
+    listDevices(user, controller.signal).then((list) => {
+      if (controller.signal.aborted) return;
+      setDevices(list);
+      setFailed(false);
+      setDevice((current) => list.some((entry) => entry.device_id === current) ? current : list[0]?.device_id ?? "");
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [user, refresh]);
+
+  return (
+    <>
+      <Header>
+        <a className="home-link" href="#">{c.home}</a>
+        <button className="button secondary" onClick={() => {
+          void signOut(auth).then(() => { location.hash = ""; }).catch(() => setSignOutFailed(true));
+        }}>{c.signOut}</button>
+      </Header>
+      <main className="frame dashboard">
+        <div className="split dashboard-title">
+          <h1>{c.dashboard}</h1>
+          {telemetryConfigured && <button className="button secondary" onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={17} />{c.refresh}</button>}
         </div>
-      </header>
-
-      {/* Initial 14-day history backfill progress bar */}
-      {backfillPercent !== null && (
-        <div className="shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-2 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300">
-            <span>{t.syncingHistory(backfillPercent)}</span>
-          </div>
-          <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full bg-sky-500 transition-all duration-300"
-              style={{ width: `${backfillPercent}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Optional compact Web Push opt-in bar */}
-      {showPushPrompt && (
-        <div className="shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <BellRing className="w-4 h-4 text-amber-500 shrink-0" />
-            <span className="truncate text-slate-700 dark:text-slate-200">
-              {t.pushBannerPrompt}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={pushSubscribing}
-              onClick={handleEnablePush}
-              className="rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2.5 py-1 font-semibold"
-            >
-              {t.pushEnableBtn}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPushPrompt(false)}
-              className="p-1 text-slate-400 hover:text-slate-600"
-              aria-label="Dismiss"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* TOP 30%: 4 status/metric cards */}
-      <section className="basis-[30%] min-h-[168px] shrink-0">
-        <StatusCards reading={latestReading} />
-      </section>
-
-      {/* BOTTOM 70%: Recharts line chart */}
-      <section className="basis-[70%] min-h-0 flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-          {/* Metric Switcher */}
-          <div className="flex gap-1.5">
-            {metrics.map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                onClick={() => setMetric(m.key)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                  metric === m.key
-                    ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-transparent"
-                    : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Time Range Selector */}
-          <div className="flex gap-1">
-            {ranges.map((r) => (
-              <button
-                key={r.key}
-                type="button"
-                onClick={() => setRange(r.key)}
-                className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
-                  range === r.key
-                    ? "bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white border-slate-300 dark:border-slate-700"
-                    : "border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50"
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <TelemetryChart
-          readings={chartReadings}
-          metric={metric}
-          range={range}
-          loading={chartLoading}
-        />
-      </section>
-    </div>
+        {signOutFailed && <p className="error" role="alert">{lang === "vi" ? "Không thể đăng xuất. Hãy thử lại." : "Couldn’t sign out. Try again."}</p>}
+        {failed && <p className="error" role="alert">{c.requestError}</p>}
+        {!telemetryConfigured ? <div className="panel empty" role="status">{c.config}</div>
+          : !devices ? !failed && <div className="panel empty" role="status">{c.loading}</div>
+          : !devices.length ? <div className="panel empty"><Activity size={30} /><h2>{c.noDevices}</h2><p>{c.phoneDetail}</p></div>
+          : <label className="device"><span>{c.device}</span>
+            <select value={device} onChange={(event) => setDevice(event.target.value)}>
+              {devices.map((entry) => <option key={entry.device_id} value={entry.device_id}>{entry.name || entry.device_id}</option>)}
+            </select>
+          </label>}
+        {device && <DeviceTelemetry key={device} user={user} device={device} refresh={refresh} />}
+      </main>
+    </>
   );
 }

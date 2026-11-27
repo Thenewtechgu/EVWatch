@@ -1,5 +1,4 @@
-import React, { createContext, useContext, useState } from "react";
-import { syncPushLanguage } from "../lib/pushNotifications";
+import React, { createContext, useContext, useEffect, useState } from "react";
 import { Language, translations } from "./translations";
 
 interface I18nValue {
@@ -18,10 +17,11 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     return saved === "en" ? "en" : "vi";
   });
 
+  useEffect(() => { document.documentElement.lang = lang; }, [lang]);
+
   const setLang = (next: Language) => {
     localStorage.setItem(STORAGE_KEY, next);
     setLangState(next);
-    syncPushLanguage(next);
   };
 
   return (

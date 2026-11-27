@@ -6,9 +6,9 @@ import {
   signInWithPopup,
   signInWithRedirect,
 } from "firebase/auth";
-import { ArrowLeft, CheckCircle2, KeyRound, Loader2, ShieldAlert } from "lucide-react";
+import { ArrowLeft, CheckCircle2, KeyRound, Loader2 } from "lucide-react";
 import { useI18n } from "../i18n/I18nContext";
-import { auth, googleProvider, isFirebaseConfigured } from "../lib/firebase";
+import { auth, googleProvider } from "../lib/firebase";
 
 interface LoginPageProps {
   initialSignUp?: boolean;
@@ -39,10 +39,14 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
         code === "auth/popup-blocked" ||
         code === "auth/operation-not-supported-in-this-environment"
       ) {
-        await signInWithRedirect(auth, googleProvider);
-        return;
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          // Show the same localized error if the redirect also fails.
+        }
       }
-      setError(err instanceof Error ? err.message : "Google sign-in failed");
+      setError(lang === "vi" ? "Không thể đăng nhập bằng Google." : "Google sign-in failed.");
       setGoogleLoading(false);
     }
   }
@@ -68,7 +72,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
         await signInWithEmailAndPassword(auth, authEmail, password);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
+      setError(lang === "vi" ? "Không thể xác thực. Vui lòng kiểm tra thông tin đăng nhập." : "Authentication failed. Check your sign-in details.");
     } finally {
       setLoading(false);
     }
@@ -88,7 +92,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
       await sendPasswordResetEmail(auth, cleaned);
       setResetSuccess(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send reset email");
+      setError(lang === "vi" ? "Không thể gửi email đặt lại mật khẩu." : "Could not send the password reset email.");
     } finally {
       setLoading(false);
     }
@@ -109,7 +113,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
           </button>
 
           <div className="flex items-center gap-2">
-            <img src="/icon.svg" alt="BatterySafe" className="w-7 h-7 rounded-lg shadow-sm" />
+            <img src="/icon.svg" alt="EVWatch" className="w-7 h-7 rounded-lg shadow-sm" />
             <span className="text-sm font-bold">{t.appName}</span>
           </div>
 
@@ -138,16 +142,6 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
             </button>
           </div>
         </div>
-
-        {!isFirebaseConfigured && (
-          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 flex gap-2.5 text-xs">
-            <ShieldAlert className="w-5 h-5 text-amber-500 shrink-0" />
-            <div>
-              <div className="font-semibold">{t.missingEnvTitle}</div>
-              <div className="text-slate-600 dark:text-slate-300 mt-0.5">{t.missingEnvBody}</div>
-            </div>
-          </div>
-        )}
 
         {isForgotPassword ? (
           <form
@@ -194,7 +188,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
 
             <button
               type="submit"
-              disabled={loading || !isFirebaseConfigured}
+              disabled={loading}
               className="w-full rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold py-3 text-sm flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -224,7 +218,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
 
             <button
               type="button"
-              disabled={googleLoading || !isFirebaseConfigured}
+              disabled={googleLoading}
               onClick={handleGoogleLogin}
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/80 py-2.5 px-4 text-sm font-semibold flex items-center justify-center gap-2.5 disabled:opacity-50 transition-colors"
             >
@@ -335,7 +329,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
 
             <button
               type="submit"
-              disabled={loading || !isFirebaseConfigured}
+              disabled={loading}
               className="w-full rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold py-3 text-sm flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}

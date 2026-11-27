@@ -2,7 +2,7 @@ export type Language = "vi" | "en";
 
 export const translations = {
   vi: {
-    appName: "BatterySafe",
+    appName: "EVWatch",
     subtitle: "Giám sát an toàn pin xe điện",
     // Home Screen Intro (grounded in thermal runaway & charging safety)
     introBadge: "Cảnh báo sớm pin Lithium-Ion 24/7",
@@ -122,7 +122,7 @@ export const translations = {
     signOut: "Đăng xuất",
   },
   en: {
-    appName: "BatterySafe",
+    appName: "EVWatch",
     subtitle: "E-Bike Battery Safety Monitor",
     introBadge: "24/7 Lithium-Ion Early Warning",
     introTitle: "Detect off-gassing & overheating before charging thermal runaway",
