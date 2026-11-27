@@ -46,7 +46,7 @@ class EmergencyNotifier(private val context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "BatterySafe Emergency Alerts",
+                "EVWatch Emergency Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Critical battery overheating, gas, and fire alerts"
