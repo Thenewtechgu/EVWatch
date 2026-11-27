@@ -1,9 +1,10 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
+import android.content.Intent
+import android.provider.Settings
+import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -61,7 +62,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.example.ble.bleRuntimePermissions
+import com.example.ble.hasBlePermissions
 import com.example.i18n.AppStrings
 import com.example.model.BleProvisionState
 import com.example.model.BleScannedDevice
@@ -80,11 +85,12 @@ fun ConnectDeviceScreen(
     scannedDevices: List<BleScannedDevice>,
     wifiNetworks: List<WifiNetwork>,
     selectedSsid: String,
+    wifiChangeDevice: com.example.model.Device?,
     bleError: String?,
-    canNavigateBack: Boolean,
     onStartScan: () -> Unit,
     onSelectBleDevice: (BleScannedDevice) -> Unit,
     onChooseSsid: (String) -> Unit,
+    onRescanWifi: () -> Unit,
     onBackToWifiList: () -> Unit,
     onSendCredentials: (ssid: String, password: String, deviceName: String) -> Unit,
     onRetry: () -> Unit,
@@ -92,46 +98,45 @@ fun ConnectDeviceScreen(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    val requiredPermissions = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT
-            )
-        } else {
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.BLUETOOTH,
-                Manifest.permission.BLUETOOTH_ADMIN
-            )
-        }
-    }
+    val activity = LocalActivity.current
+    val requiredPermissions = remember { bleRuntimePermissions() }
+    var hasBlePermission by remember { mutableStateOf(context.hasBlePermissions()) }
+    var requestedPermissions by rememberSaveable { mutableStateOf(false) }
 
-    var hasBlePermission by remember {
-        mutableStateOf(
-            requiredPermissions.all {
-                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-            }
-        )
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasBlePermission = context.hasBlePermissions()
     }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        hasBlePermission = result.values.all { it }
-        if (hasBlePermission) {
-            onStartScan()
+    ) {
+        hasBlePermission = context.hasBlePermissions()
+        if (hasBlePermission) onStartScan()
+    }
+
+    fun startScanWithPermissions() {
+        hasBlePermission = context.hasBlePermissions()
+        when {
+            hasBlePermission -> onStartScan()
+            requestedPermissions && activity != null && requiredPermissions.none {
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
+            } -> context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
+            )
+            else -> {
+                requestedPermissions = true
+                permissionLauncher.launch(requiredPermissions)
+            }
         }
     }
 
     var useHiddenSsid by rememberSaveable { mutableStateOf(false) }
     var customSsid by rememberSaveable { mutableStateOf("") }
-    var wifiPassword by rememberSaveable { mutableStateOf("") }
+    var wifiPassword by rememberSaveable(selectedSsid) { mutableStateOf("") }
     var deviceName by rememberSaveable(strings.deviceNameDefault) {
         mutableStateOf(strings.deviceNameDefault)
     }
 
-    BackHandler(enabled = canNavigateBack) {
+    BackHandler {
         onBack()
     }
 
@@ -139,12 +144,10 @@ fun ConnectDeviceScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text(strings.connectTitle, fontWeight = FontWeight.Bold) },
+                title = { Text(if (wifiChangeDevice == null) strings.connectTitle else strings.changeWifi, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    if (canNavigateBack) {
-                        IconButton(onClick = onBack, modifier = Modifier.testTag("connect_back_button")) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.backBtn)
-                        }
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("connect_back_button")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.backBtn)
                     }
                 },
                 actions = {
@@ -170,7 +173,7 @@ fun ConnectDeviceScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = strings.connectSubtitle,
+                    text = wifiChangeDevice?.let { strings.changeWifiHint(it.name) } ?: strings.connectSubtitle,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -216,7 +219,7 @@ fun ConnectDeviceScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Button(
-                                        onClick = { permissionLauncher.launch(requiredPermissions) },
+                                        onClick = ::startScanWithPermissions,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -227,7 +230,7 @@ fun ConnectDeviceScreen(
                                     }
                                 } else {
                                     Button(
-                                        onClick = onStartScan,
+                                        onClick = ::startScanWithPermissions,
                                         enabled = bleSupported,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
@@ -246,13 +249,11 @@ fun ConnectDeviceScreen(
 
                     BleProvisionState.SCANNING,
                     BleProvisionState.LOADING_WIFI,
-                    BleProvisionState.CONNECTING,
-                    BleProvisionState.WAITING_FIRST_READING -> {
+                    BleProvisionState.CONNECTING -> {
                         val stepText = when (bleStep) {
                             BleProvisionState.SCANNING -> strings.stepScanning
                             BleProvisionState.LOADING_WIFI -> strings.stepLoadingWifi
-                            BleProvisionState.CONNECTING -> strings.stepConnecting
-                            else -> strings.stepWaitingFirstReading
+                            else -> strings.stepConnecting
                         }
                         Card(
                             shape = RoundedCornerShape(20.dp),
@@ -305,7 +306,7 @@ fun ConnectDeviceScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column {
-                                        Text(dev.name, style = MaterialTheme.typography.titleMedium)
+                                        Text(dev.name.ifBlank { strings.appName }, style = MaterialTheme.typography.titleMedium)
                                         Text(
                                             text = dev.id,
                                             fontFamily = JetBrainsMono,
@@ -323,7 +324,7 @@ fun ConnectDeviceScreen(
                             }
                         }
                         OutlinedButton(
-                            onClick = onStartScan,
+                            onClick = ::startScanWithPermissions,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -340,6 +341,15 @@ fun ConnectDeviceScreen(
                             text = strings.stepChooseNetwork,
                             style = MaterialTheme.typography.titleMedium
                         )
+                        if (!bleError.isNullOrBlank()) {
+                            Text(bleError, color = MaterialTheme.colorScheme.error)
+                        }
+                        OutlinedButton(
+                            onClick = onRescanWifi,
+                            modifier = Modifier.fillMaxWidth().testTag("rescan_wifi_button")
+                        ) {
+                            Text(strings.rescanBtn)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -412,15 +422,15 @@ fun ConnectDeviceScreen(
                             text = "${strings.stepEnteringPassword}: $selectedSsid",
                             style = MaterialTheme.typography.titleMedium
                         )
-                        OutlinedTextField(
-                            value = deviceName,
-                            onValueChange = { deviceName = it },
-                            label = { Text(strings.deviceNameLabel) },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("device_name_input")
-                        )
+                        if (wifiChangeDevice == null) {
+                            OutlinedTextField(
+                                value = deviceName,
+                                onValueChange = { deviceName = it },
+                                label = { Text(strings.deviceNameLabel) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("device_name_input")
+                            )
+                        }
                         OutlinedTextField(
                             value = wifiPassword,
                             onValueChange = { wifiPassword = it },
@@ -442,7 +452,7 @@ fun ConnectDeviceScreen(
                                     .weight(1f)
                                     .height(48.dp)
                             ) {
-                                Text(strings.backToDevicesBtn)
+                                Text(strings.backBtn)
                             }
                             Button(
                                 onClick = {

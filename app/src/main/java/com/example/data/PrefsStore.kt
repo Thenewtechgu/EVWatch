@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -19,10 +20,19 @@ data class StoredSession(
     val email: String
 )
 
+data class AppPreferences(
+    val darkMode: Boolean? = null,
+    val debugMode: Boolean = false,
+    val alertsEnabled: Boolean = true
+)
+
 class PrefsStore(private val context: Context) {
 
     private object Keys {
         val LANGUAGE = stringPreferencesKey("language")
+        val DARK_MODE = booleanPreferencesKey("dark_mode")
+        val DEBUG_MODE = booleanPreferencesKey("debug_mode")
+        val ALERTS_ENABLED = booleanPreferencesKey("alerts_enabled")
         val ACTIVE_DEVICE_ID = stringPreferencesKey("active_device_id")
         val ACCESS_TOKEN = stringPreferencesKey("access_token")
         val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
@@ -34,6 +44,19 @@ class PrefsStore(private val context: Context) {
         when (prefs[Keys.LANGUAGE]) {
             AppLanguage.EN.code -> AppLanguage.EN
             else -> AppLanguage.VI // Default language is Vietnamese
+        }
+    }
+
+    val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map {
+        AppPreferences(it[Keys.DARK_MODE], it[Keys.DEBUG_MODE] ?: false, it[Keys.ALERTS_ENABLED] ?: true)
+    }
+
+    suspend fun setPreferences(preferences: AppPreferences) {
+        context.dataStore.edit {
+            if (preferences.darkMode != null) it[Keys.DARK_MODE] = preferences.darkMode
+            else it.remove(Keys.DARK_MODE)
+            it[Keys.DEBUG_MODE] = preferences.debugMode
+            it[Keys.ALERTS_ENABLED] = preferences.alertsEnabled
         }
     }
 

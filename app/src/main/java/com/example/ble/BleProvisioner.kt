@@ -1,5 +1,6 @@
 package com.example.ble
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -14,12 +15,17 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.ParcelUuid
+import androidx.core.content.ContextCompat
 import com.example.config.BleConfig
 import com.example.model.BleConnectionAck
 import com.example.model.BleScannedDevice
 import com.example.model.WifiNetwork
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -43,10 +49,27 @@ interface BleProvisioner {
     fun isBleSupported(): Boolean
     suspend fun scan(timeoutMs: Long = 6000L): List<BleScannedDevice>
     suspend fun connect(deviceId: String)
+    fun requireProvisioningService()
+    suspend fun readDeviceName(): String?
     suspend fun readWifiList(): List<WifiNetwork>
     fun sendCredentials(ssid: String, password: String, deviceKey: String): Flow<BleConnectionAck>
     fun disconnect()
 }
+
+internal fun bleRuntimePermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+internal fun Context.hasBlePermissions(): Boolean = bleRuntimePermissions().all {
+    ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+}
+
+internal class BluetoothDisabledException : IllegalStateException()
+
+internal class BleScanFailedException(val code: Int) : IllegalStateException()
 
 class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
 
@@ -56,6 +79,10 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
     private val bluetoothAdapter: BluetoothAdapter?
         get() = bluetoothManager?.adapter
 
+    private val serviceUuid = UUID.fromString(BleConfig.SERVICE_UUID)
+    private val advertisedService = ParcelUuid(serviceUuid)
+    private val gapService = UUID.fromString("00001800-0000-1000-8000-00805f9b34fb")
+    private val gapDeviceName = UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb")
     private val discoveredDevices = ConcurrentHashMap<String, BluetoothDevice>()
     private val gattOpMutex = Mutex()
 
@@ -64,7 +91,7 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
     @Volatile
     private var connectDeferred: CompletableDeferred<Unit>? = null
     @Volatile
-    private var readWifiDeferred: CompletableDeferred<String>? = null
+    private var characteristicReadDeferred: CompletableDeferred<String>? = null
     @Volatile
     private var wifiNotifyDeferred: CompletableDeferred<String>? = null
     @Volatile
@@ -74,53 +101,71 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
     @Volatile
     private var statusListener: ((BleConnectionAck) -> Unit)? = null
 
-    override fun isBleSupported(): Boolean {
-        val adapter = bluetoothAdapter ?: return false
-        return adapter.isEnabled && adapter.bluetoothLeScanner != null
-    }
+    override fun isBleSupported(): Boolean =
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
 
     @SuppressLint("MissingPermission")
     override suspend fun scan(timeoutMs: Long): List<BleScannedDevice> = withContext(Dispatchers.IO) {
-        val scanner = bluetoothAdapter?.bluetoothLeScanner
+        if (!context.hasBlePermissions()) throw SecurityException("Bluetooth permission required")
+        val adapter = bluetoothAdapter ?: throw IllegalStateException("Bluetooth adapter unavailable")
+        if (!adapter.isEnabled) throw BluetoothDisabledException()
+        val scanner = adapter.bluetoothLeScanner
             ?: throw IllegalStateException("Bluetooth LE scanner unavailable")
 
         discoveredDevices.clear()
         val results = ConcurrentHashMap<String, BleScannedDevice>()
-
+        val finished = CompletableDeferred<Int>()
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val dev = result.device ?: return
-                val name = (result.scanRecord?.deviceName ?: dev.name)?.trim() ?: return
-                if (!BleConfig.isEvWatchDeviceName(name)) return
-                discoveredDevices[dev.address] = dev
-                results[dev.address] = BleScannedDevice(
-                    id = dev.address,
-                    name = name,
-                    rssi = result.rssi
-                )
+                if (finished.isCompleted) return
+                val device = result.device ?: return
+                val record = result.scanRecord
+                val name = record?.deviceName.evWatchName() ?: try {
+                    device.name.evWatchName()
+                } catch (_: SecurityException) {
+                    null
+                }
+                val hasService = record?.serviceUuids?.contains(advertisedService) == true ||
+                    record?.getServiceData(advertisedService) != null
+                if (name == null && !hasService) return
+
+                discoveredDevices[device.address] = device
+                results.compute(device.address) { _, previous ->
+                    BleScannedDevice(
+                        id = device.address,
+                        name = name ?: previous?.name.orEmpty(),
+                        rssi = result.rssi
+                    )
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                finished.complete(errorCode)
             }
         }
-
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
-        try {
-            scanner.startScan(null, settings, callback)
-            val stepMs = 300L
-            var elapsed = 0L
-            while (elapsed < timeoutMs) {
-                delay(stepMs)
-                elapsed += stepMs
-            }
+        scanner.startScan(null, settings, callback)
+        val failureCode = try {
+            withTimeoutOrNull(timeoutMs) { finished.await() }
         } finally {
+            finished.cancel()
             runCatching { scanner.stopScan(callback) }
-            // Brief settle time before opening GATT connection to prevent status=133 on Android.
-            delay(250L)
         }
+        if (!context.hasBlePermissions()) throw SecurityException("Bluetooth permission required")
+        if (!adapter.isEnabled) throw BluetoothDisabledException()
 
+        if (failureCode != null) throw BleScanFailedException(failureCode)
+
+        // Give Android time to release scanning resources before opening GATT.
+        delay(250L)
         results.values.sortedByDescending { it.rssi }
     }
+
+    private fun String?.evWatchName(): String? =
+        this?.trim()?.takeIf(BleConfig::isEvWatchDeviceName)
 
     @SuppressLint("MissingPermission")
     override suspend fun connect(deviceId: String) {
@@ -135,8 +180,9 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
                 connectOnce(device)
                 return
             } catch (t: Throwable) {
-                lastError = t
                 disconnect()
+                currentCoroutineContext().ensureActive()
+                lastError = t
             }
         }
         throw (lastError ?: IllegalStateException("BLE connection failed"))
@@ -180,12 +226,14 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    connectDeferred?.complete(Unit)
-                } else {
-                    connectDeferred?.completeExceptionally(
-                        IllegalStateException("Service discovery failed (status=$status)")
-                    )
+                when {
+                    status != BluetoothGatt.GATT_SUCCESS ->
+                        deferred.completeExceptionally(
+                            IllegalStateException("Service discovery failed (status=$status)")
+                        )
+                    gatt.getService(serviceUuid) == null ->
+                        deferred.completeExceptionally(IllegalStateException("EVWatch BLE service not found"))
+                    else -> deferred.complete(Unit)
                 }
             }
 
@@ -211,7 +259,7 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
             ) {
                 @Suppress("DEPRECATION")
                 val bytes = characteristic.value ?: ByteArray(0)
-                handleCharacteristicRead(characteristic.uuid, bytes, status)
+                if (gatt === activeGatt) handleCharacteristicRead(characteristic.uuid, bytes, status)
             }
 
             override fun onCharacteristicRead(
@@ -220,7 +268,7 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
                 value: ByteArray,
                 status: Int
             ) {
-                handleCharacteristicRead(characteristic.uuid, value, status)
+                if (gatt === activeGatt) handleCharacteristicRead(characteristic.uuid, value, status)
             }
 
             override fun onCharacteristicWrite(
@@ -265,11 +313,11 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
 
     private fun handleCharacteristicRead(uuid: UUID, value: ByteArray, status: Int) {
         val text = value.toString(Charsets.UTF_8)
-        if (uuid == UUID.fromString(BleConfig.CHAR_WIFI_LIST_UUID)) {
+        if (uuid == UUID.fromString(BleConfig.CHAR_WIFI_LIST_UUID) || uuid == gapDeviceName) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                readWifiDeferred?.complete(text)
+                characteristicReadDeferred?.complete(text)
             } else {
-                readWifiDeferred?.completeExceptionally(
+                characteristicReadDeferred?.completeExceptionally(
                     IllegalStateException("Failed to read Wi-Fi list (status=$status)")
                 )
             }
@@ -329,18 +377,41 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
         characteristic: BluetoothGattCharacteristic
     ): String {
         val deferred = CompletableDeferred<String>()
-        readWifiDeferred = deferred
-        if (!gatt.readCharacteristic(characteristic)) {
-            readWifiDeferred = null
-            throw IllegalStateException("Unable to initiate Wi-Fi list read")
+        characteristicReadDeferred = deferred
+        try {
+            check(gatt.readCharacteristic(characteristic)) { "Unable to initiate BLE characteristic read" }
+            return withTimeout(10_000L) { deferred.await() }
+        } finally {
+            characteristicReadDeferred = null
         }
-        return withTimeout(10_000L) { deferred.await() }
+    }
+
+    override fun requireProvisioningService() {
+        if (!context.hasBlePermissions()) throw SecurityException("Bluetooth permission required")
+        val service = activeGatt?.getService(serviceUuid)
+            ?: throw IllegalStateException("Connect to the EVWatch BLE service first")
+        check(
+            service.getCharacteristic(UUID.fromString(BleConfig.CHAR_CREDENTIALS_WRITE_UUID)) != null &&
+                service.getCharacteristic(UUID.fromString(BleConfig.CHAR_STATUS_UUID)) != null
+        ) { "EVWatch provisioning characteristics are missing" }
+    }
+
+    @SuppressLint("MissingPermission")
+    override suspend fun readDeviceName(): String? = gattOpMutex.withLock {
+        val gatt = activeGatt ?: return@withLock null
+        val characteristic = gatt.getService(gapService)?.getCharacteristic(gapDeviceName)
+            ?: return@withLock null
+        try {
+            readCharacteristicText(gatt, characteristic).evWatchName()
+        } catch (_: IllegalStateException) {
+            null
+        }
     }
 
     @SuppressLint("MissingPermission")
     override suspend fun readWifiList(): List<WifiNetwork> = gattOpMutex.withLock {
         val gatt = activeGatt ?: throw IllegalStateException("Not connected to BLE device")
-        val service = gatt.getService(UUID.fromString(BleConfig.SERVICE_UUID))
+        val service = gatt.getService(serviceUuid)
             ?: throw IllegalStateException("EVWatch BLE service not found")
         val char = service.getCharacteristic(UUID.fromString(BleConfig.CHAR_WIFI_LIST_UUID))
             ?: throw IllegalStateException("Wi-Fi list characteristic not found")
@@ -379,11 +450,15 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
         deviceKey: String
     ): Flow<BleConnectionAck> = callbackFlow {
         val gatt = activeGatt
-        val service = gatt?.getService(UUID.fromString(BleConfig.SERVICE_UUID))
+        val service = gatt?.getService(serviceUuid)
         val writeChar = service?.getCharacteristic(UUID.fromString(BleConfig.CHAR_CREDENTIALS_WRITE_UUID))
         val statusChar = service?.getCharacteristic(UUID.fromString(BleConfig.CHAR_STATUS_UUID))
 
-        if (gatt == null || writeChar == null || statusChar == null) {
+        if (gatt == null || service == null) {
+            close(IllegalStateException("EVWatch BLE service not found"))
+            return@callbackFlow
+        }
+        if (writeChar == null || statusChar == null) {
             close(IllegalStateException("BLE characteristics unavailable"))
             return@callbackFlow
         }
@@ -441,7 +516,7 @@ class AndroidBleProvisioner(private val context: Context) : BleProvisioner {
     override fun disconnect() {
         statusListener = null
         wifiNotifyDeferred = null
-        readWifiDeferred = null
+        characteristicReadDeferred = null
         writeDeferred = null
         descriptorWriteDeferred = null
         connectDeferred = null

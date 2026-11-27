@@ -8,7 +8,7 @@ import com.example.model.SafetyLevel
  */
 object ThresholdsConfig {
     // MQ135 gas index thresholds
-    const val MQ135_YELLOW = 700.0
+    const val MQ135_YELLOW = 750.0
     const val MQ135_RED = 1000.0
 
     // TVOC thresholds (ppb)
@@ -37,7 +37,7 @@ object ThresholdsConfig {
 
     fun evaluateMq135(value: Double): SafetyLevel = when {
         value > MQ135_RED -> SafetyLevel.RED
-        value > MQ135_YELLOW -> SafetyLevel.YELLOW
+        value >= MQ135_YELLOW -> SafetyLevel.YELLOW
         else -> SafetyLevel.GREEN
     }
 

@@ -75,6 +75,60 @@ Deno.serve(async (req) => {
   const url = new URL(req.url);
   const action = url.searchParams.get("action") ?? "";
 
+  if (action === "charging" && (req.method === "GET" || req.method === "POST")) {
+    const payload = req.method === "POST" ? await req.json().catch(() => null) : null;
+    const deviceId = req.method === "GET"
+      ? url.searchParams.get("deviceId")
+      : payload?.deviceId;
+    if (typeof deviceId !== "string" || !isValidDeviceId(deviceId)) {
+      return json(400, { error: "Invalid deviceId." });
+    }
+
+    const fields = "charge_session, charge_reported_on, charge_ready, charge_reported_at, charge_enabled_session, latest_sensor_snapshot";
+    let result;
+    if (req.method === "POST") {
+      if (typeof payload?.enabled !== "boolean") {
+        return json(400, { error: "Expected a charging setting." });
+      }
+      let commandSession: string | null = null;
+      if (payload.enabled) {
+        if (typeof payload.session !== "string" || !/^[a-f0-9]{32}$/.test(payload.session)) {
+          return json(400, { error: "Current ESP32 session is required." });
+        }
+        commandSession = payload.session;
+      }
+      let update = supabase.from("devices")
+        .update({ charge_enabled_session: commandSession })
+        .eq("device_id", deviceId)
+        .eq("user_id", uid);
+      if (commandSession !== null) {
+        update = update.eq("charge_session", commandSession).eq("charge_ready", true)
+          .gt("charge_reported_at", new Date(Date.now() - 15_000).toISOString());
+      }
+      result = await update.select(fields).maybeSingle();
+    } else {
+      result = await supabase.from("devices").select(fields)
+        .eq("device_id", deviceId).eq("user_id", uid).maybeSingle();
+    }
+
+    if (result.error) return json(500, { error: "Could not access charging control." });
+    const row = result.data;
+    if (!row) {
+      return json(409, { error: "Device unavailable or not ready for charging." });
+    }
+    const now = Date.now();
+    const fresh = row.charge_reported_at !== null &&
+      now - Date.parse(row.charge_reported_at) < 15_000;
+    return json(200, {
+      session: fresh ? row.charge_session : null,
+      reportedOn: fresh ? row.charge_reported_on : null,
+      ready: fresh && row.charge_ready === true,
+      requestedOn: row.charge_session !== null && row.charge_session === row.charge_enabled_session,
+      sensorSnapshot: row.latest_sensor_snapshot ?? null,
+      sampleEpochSec: row.latest_sensor_snapshot?.t ?? null,
+    });
+  }
+
   if (req.method === "GET" && action === "devices") {
     const { data, error } = await supabase
       .from("devices")
@@ -150,26 +204,34 @@ Deno.serve(async (req) => {
     }
     const cleanName = (name || deviceId).slice(0, 64);
 
-    const { data: existing } = await supabase
+    const { data: existing, error: lookupError } = await supabase
       .from("devices")
       .select("user_id")
       .eq("device_id", deviceId)
       .maybeSingle();
 
+    if (lookupError) return json(500, { error: "Could not look up device." });
     if (existing && existing.user_id !== uid) {
       return json(409, { error: "Device is already claimed by another user." });
     }
 
     const rawKey = randomHex32Bytes();
     const keyHash = await sha256Hex(rawKey);
-
-    const { error: devErr } = await supabase
-      .from("devices")
-      .upsert(
-        { user_id: uid, device_id: deviceId, name: cleanName },
-        { onConflict: "device_id" },
-      );
-    if (devErr) return json(500, { error: devErr.message });
+    const deviceWrite = existing
+      ? await supabase.from("devices").update({
+        name: cleanName,
+        charge_session: null,
+        charge_reported_on: null,
+        charge_ready: null,
+        charge_reported_at: null,
+        charge_enabled_session: null,
+      }).eq("device_id", deviceId).eq("user_id", uid).select("device_id").maybeSingle()
+      : await supabase.from("devices")
+        .insert({ user_id: uid, device_id: deviceId, name: cleanName }).select("device_id").single();
+    if (deviceWrite.error?.code === "23505" || (!deviceWrite.error && !deviceWrite.data)) {
+      return json(409, { error: "Device ownership changed. Try pairing again." });
+    }
+    if (deviceWrite.error) return json(500, { error: "Could not save device." });
 
     const { error: keyErr } = await supabase
       .from("device_keys")
@@ -180,6 +242,21 @@ Deno.serve(async (req) => {
     if (keyErr) return json(500, { error: keyErr.message });
 
     return json(200, { deviceId, name: cleanName, deviceKey: rawKey });
+  }
+
+  if (req.method === "POST" && action === "rename") {
+    const body = await req.json().catch(() => null);
+    const deviceId = typeof body?.deviceId === "string" ? body.deviceId.trim() : "";
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!isValidDeviceId(deviceId) || name.length === 0 || name.length > 64) {
+      return json(400, { error: "A device ID and a name of 1 to 64 characters are required." });
+    }
+
+    const { data, error } = await supabase.from("devices").update({ name })
+      .eq("device_id", deviceId).eq("user_id", uid).select("name").maybeSingle();
+    if (error) return json(500, { error: "Could not rename device." });
+    if (!data) return json(404, { error: "Device not found." });
+    return json(200, { name: data.name });
   }
 
   if (req.method === "POST" && action === "remove") {

@@ -14,6 +14,16 @@ create table if not exists public.devices (
 
 create index if not exists idx_devices_user_id on public.devices (user_id, created_at asc);
 
+-- Charging control: the device reports its boot session and output state separately
+-- from the owner's request to enable charging for that session.
+alter table public.devices
+  add column if not exists charge_session text,
+  add column if not exists charge_reported_on boolean,
+  add column if not exists charge_ready boolean,
+  add column if not exists charge_reported_at timestamptz,
+  add column if not exists charge_enabled_session text,
+  add column if not exists latest_sensor_snapshot jsonb;
+
 -- 2. Per-device SHA-256 API key hashes (never exposed to clients)
 create table if not exists public.device_keys (
   device_id text primary key references public.devices (device_id) on delete cascade,

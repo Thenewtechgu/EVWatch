@@ -101,10 +101,19 @@ class SupabaseRepository {
         }
     }
 
+    suspend fun fetchChargingStatus(deviceId: String) =
+        client.fetchChargingStatus(requireFirebaseIdToken(), deviceId)
+
+    suspend fun requestCharging(deviceId: String, enabled: Boolean, session: String?) =
+        client.requestCharging(requireFirebaseIdToken(), deviceId, enabled, session)
+
     suspend fun claimDevice(deviceId: String, name: String): ClaimedDeviceResult {
         val token = requireFirebaseIdToken()
         return client.claimDevice(token, deviceId, name)
     }
+
+    suspend fun renameDevice(deviceId: String, name: String): String =
+        client.renameDevice(requireFirebaseIdToken(), deviceId, name)
 
     suspend fun removeDevice(deviceId: String): Result<Unit> {
         return try {

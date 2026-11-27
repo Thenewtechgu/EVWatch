@@ -1,8 +1,10 @@
 package com.example.data
 
 import com.example.BuildConfig
+import com.example.model.ChargingStatus
 import com.example.model.Device
 import com.example.model.Reading
+import com.example.model.SensorSnapshot
 import com.example.model.TimeRange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,6 +20,21 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
+
+internal fun parseSensorSnapshot(response: JSONObject): SensorSnapshot? {
+    val snapshot = response.optJSONObject("sensorSnapshot") ?: return null
+    fun value(field: String): Double? = (snapshot.opt(field) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+
+    val sampleEpochSec = (response.opt("sampleEpochSec") as? Number)?.toLong()
+        ?.takeIf { it in 1L..253402300799L }
+    return SensorSnapshot(
+        sampleEpochSec = sampleEpochSec,
+        ambientTemperature = value("r_temp"),
+        batteryTemperature = value("temp"),
+        mq135Raw = value("mq135")?.toInt(),
+        tvocPpb = value("tvocs")?.toInt()
+    )
+}
 
 data class ClaimedDeviceResult(
     val deviceId: String,
@@ -100,6 +117,42 @@ class SupabaseRestClient(
             }
         }
 
+    suspend fun fetchChargingStatus(token: String, deviceId: String): ChargingStatus =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url(appApiUrl("charging", mapOf("deviceId" to deviceId)))
+                .withSupabaseHeaders(token)
+                .get()
+                .build()
+            parseChargingStatus(executeJson(request))
+        }
+
+    suspend fun requestCharging(
+        token: String,
+        deviceId: String,
+        enabled: Boolean,
+        session: String?
+    ): ChargingStatus = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("deviceId", deviceId)
+            .put("enabled", enabled)
+            .put("session", session ?: JSONObject.NULL)
+        val request = Request.Builder()
+            .url(appApiUrl("charging"))
+            .withSupabaseHeaders(token)
+            .post(body.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        parseChargingStatus(executeJson(request))
+    }
+
+    private fun parseChargingStatus(json: JSONObject) = ChargingStatus(
+        session = if (json.isNull("session")) null else json.getString("session"),
+        reportedOn = if (json.isNull("reportedOn")) null else json.getBoolean("reportedOn"),
+        ready = json.getBoolean("ready"),
+        requestedOn = json.getBoolean("requestedOn"),
+        sensorSnapshot = parseSensorSnapshot(json)
+    )
+
     suspend fun claimDevice(
         firebaseIdToken: String,
         deviceId: String,
@@ -121,6 +174,17 @@ class SupabaseRestClient(
             deviceKey = respJson.getString("deviceKey")
         )
     }
+
+    suspend fun renameDevice(token: String, deviceId: String, name: String): String =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("deviceId", deviceId).put("name", name)
+            val request = Request.Builder()
+                .url(appApiUrl("rename"))
+                .withSupabaseHeaders(token)
+                .post(body.toString().toRequestBody(JSON_MEDIA))
+                .build()
+            executeJson(request).getString("name")
+        }
 
     suspend fun removeDevice(firebaseIdToken: String, deviceId: String) =
         withContext(Dispatchers.IO) {

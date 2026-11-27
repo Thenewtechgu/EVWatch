@@ -4,15 +4,6 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
 const MAX_BATCH = 30;
-const KEY_CACHE_TTL_MS = 10 * 60 * 1000;
-
-interface CachedKey {
-  keyHash: string;
-  expiresAtMs: number;
-}
-
-const keyCache = new Map<string, CachedKey>();
-
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -86,28 +77,19 @@ Deno.serve(async (req) => {
     auth: { persistSession: false },
   });
 
-  const now = Date.now();
-  let keyHash = keyCache.get(deviceId)?.expiresAtMs && keyCache.get(deviceId)!.expiresAtMs > now
-    ? keyCache.get(deviceId)!.keyHash
-    : null;
+  // Pairing can rotate the device key. Read the current hash on every upload.
+  const { data, error: keyError } = await supabase
+    .from("device_keys")
+    .select("key_hash")
+    .eq("device_id", deviceId)
+    .maybeSingle();
 
-  if (!keyHash) {
-    const { data, error } = await supabase
-      .from("device_keys")
-      .select("key_hash")
-      .eq("device_id", deviceId)
-      .maybeSingle();
-
-    if (error || !data?.key_hash) {
-      keyCache.delete(deviceId);
-      return json(403, { error: "Unknown device" });
-    }
-    keyHash = data.key_hash as string;
-    keyCache.set(deviceId, { keyHash, expiresAtMs: now + KEY_CACHE_TTL_MS });
+  if (keyError || !data?.key_hash) {
+    return json(403, { error: "Unknown device" });
   }
 
   const presentedHash = await sha256Hex(apiKey);
-  if (!timingSafeEqualHex(presentedHash, keyHash)) {
+  if (!timingSafeEqualHex(presentedHash, data.key_hash)) {
     return json(403, { error: "Invalid API key" });
   }
 
@@ -116,6 +98,69 @@ Deno.serve(async (req) => {
     body = await req.json();
   } catch {
     return json(400, { error: "Invalid JSON body" });
+  }
+
+  if (new URL(req.url).searchParams.get("action") === "charging") {
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return json(400, { error: "Expected a charging report." });
+    }
+    const report = body as Record<string, unknown>;
+    if (typeof report.session !== "string" || !/^[a-f0-9]{32}$/.test(report.session) ||
+        typeof report.ready !== "boolean" ||
+        (report.on !== undefined && typeof report.on !== "boolean")) {
+      return json(400, { error: "Invalid charging report." });
+    }
+
+    let sensorUpdate: { latest_sensor_snapshot?: Record<string, number> } = {};
+    if (report.sensors !== undefined) {
+      const raw = report.sensors;
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        return json(400, { error: "Invalid sensor snapshot." });
+      }
+      const sensors = raw as Record<string, unknown>;
+      const snapshot: Record<string, number> = {};
+      const ranges = { r_temp: [-40, 120], temp: [-40, 300], mq135: [0, 4095], tvocs: [0, 65535] };
+      for (const [field, [min, max]] of Object.entries(ranges)) {
+        const value = sensors[field];
+        if (value === undefined || value === null) continue;
+        if (typeof value !== "number" || !isFiniteInRange(value, min, max) ||
+            ((field === "mq135" || field === "tvocs") && !Number.isInteger(value))) {
+          return json(400, { error: `Invalid snapshot field ${field}.` });
+        }
+        snapshot[field] = value;
+      }
+      const timestamp = sensors.t;
+      if (timestamp !== undefined && timestamp !== null) {
+        const latestAllowed = Math.floor(Date.now() / 1000) + 30;
+        if (typeof timestamp !== "number" || !Number.isInteger(timestamp) ||
+            !isFiniteInRange(timestamp, 1, latestAllowed)) {
+          return json(400, { error: "Invalid sensor sample timestamp." });
+        }
+        snapshot.t = timestamp;
+      }
+      sensorUpdate = { latest_sensor_snapshot: snapshot };
+    }
+
+    const hasRelayState = typeof report.on === "boolean";
+    let update = supabase.from("devices")
+      .update({
+        charge_session: report.session,
+        charge_ready: report.ready,
+        charge_reported_at: new Date().toISOString(),
+        ...(hasRelayState ? { charge_reported_on: report.on } : {}),
+        ...sensorUpdate,
+      })
+      .eq("device_id", deviceId);
+    if (!hasRelayState) {
+      // An omitted state is valid only after this session has reported its initial state.
+      update = update.eq("charge_session", report.session).not("charge_reported_on", "is", null);
+    }
+    const { data: command, error } = await update.select("charge_enabled_session").maybeSingle();
+
+    if (error) return json(500, { error: "Could not update charging report." });
+    if (!command) return json(409, { error: "Relay state baseline required." });
+    const leaseMs = report.ready && command.charge_enabled_session === report.session ? 15_000 : 0;
+    return json(200, { leaseMs, relayChangeOnly: true });
   }
 
   const rawReadings = Array.isArray(body)

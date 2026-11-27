@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,6 +56,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.i18n.AppLanguage
@@ -69,22 +71,32 @@ fun LoginScreen(
     strings: AppStrings,
     isLoading: Boolean,
     errorMessage: String?,
+    phoneCodeSentTo: String?,
+    onSendPhoneCode: (String) -> Unit,
+    onVerifyPhoneCode: (String) -> Unit,
+    onChangePhoneNumber: () -> Unit,
     resetPasswordLoading: Boolean,
     resetPasswordSent: Boolean,
     resetPasswordError: String?,
     onLanguageChange: (AppLanguage) -> Unit,
     onGoogleSignInClick: () -> Unit,
+    onEmailSignIn: (String, String) -> Unit,
     onSendResetEmail: (String) -> Unit,
     onClearResetFeedback: () -> Unit,
     onBackToHome: () -> Unit
 ) {
     var showForgotPassword by rememberSaveable { mutableStateOf(false) }
+    var showEmailSignIn by rememberSaveable { mutableStateOf(false) }
     var resetEmail by rememberSaveable { mutableStateOf("") }
+    var phoneNumber by rememberSaveable { mutableStateOf("") }
+    var smsCode by remember(phoneCodeSentTo) { mutableStateOf("") }
 
     BackHandler {
         if (showForgotPassword) {
             showForgotPassword = false
             onClearResetFeedback()
+        } else if (phoneCodeSentTo != null) {
+            onChangePhoneNumber()
         } else {
             onBackToHome()
         }
@@ -106,6 +118,8 @@ fun LoginScreen(
                             if (showForgotPassword) {
                                 showForgotPassword = false
                                 onClearResetFeedback()
+                            } else if (phoneCodeSentTo != null) {
+                                onChangePhoneNumber()
                             } else {
                                 onBackToHome()
                             }
@@ -195,22 +209,44 @@ fun LoginScreen(
                                 )
                             }
 
-                            Button(
-                                onClick = onGoogleSignInClick,
-                                enabled = !isLoading,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .testTag("google_sign_in_button")
-                            ) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                } else {
+                            if (isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+
+                            if (phoneCodeSentTo == null) {
+                                OutlinedTextField(
+                                    value = phoneNumber,
+                                    onValueChange = { phoneNumber = it },
+                                    label = { Text(strings.phoneNumberLabel) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    modifier = Modifier.fillMaxWidth().testTag("phone_number_input")
+                                )
+                                Text(
+                                    strings.phoneSmsNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = { onSendPhoneCode(phoneNumber) },
+                                    enabled = phoneNumber.isNotBlank() && !isLoading,
+                                    modifier = Modifier.fillMaxWidth().testTag("send_sms_code_button")
+                                ) {
+                                    Text(strings.sendPhoneCode)
+                                }
+                                Button(
+                                    onClick = onGoogleSignInClick,
+                                    enabled = !isLoading,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .testTag("google_sign_in_button")
+                                ) {
                                     Icon(
                                         imageVector = Icons.Rounded.AccountCircle,
                                         contentDescription = null
@@ -221,16 +257,73 @@ fun LoginScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
-                            }
 
-                            TextButton(
-                                onClick = {
-                                    showForgotPassword = true
-                                    onClearResetFeedback()
-                                },
+                                TextButton(
+                                    onClick = { showEmailSignIn = !showEmailSignIn },
+                                    enabled = !isLoading
+                                ) {
+                                    Text(strings.emailSignIn)
+                                }
+                                if (showEmailSignIn) {
+                                    var email by rememberSaveable { mutableStateOf("") }
+                                    var password by remember { mutableStateOf("") }
+                                    OutlinedTextField(
+                                        value = email,
+                                        onValueChange = { email = it },
+                                        label = { Text(strings.emailLabel) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        enabled = !isLoading
+                                    )
+                                    OutlinedTextField(
+                                        value = password,
+                                        onValueChange = { password = it },
+                                        label = { Text(strings.passwordLabel) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        enabled = !isLoading
+                                    )
+                                    Button(
+                                        onClick = { onEmailSignIn(email, password) },
+                                        enabled = !isLoading && "@" in email && password.isNotEmpty(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text(strings.emailSignIn) }
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        showForgotPassword = true
+                                        onClearResetFeedback()
+                                    },
+                                    enabled = !isLoading,
                                 modifier = Modifier.testTag("forgot_password_toggle")
-                            ) {
-                                Text(strings.forgotPasswordLink)
+                                ) {
+                                    Text(strings.forgotPasswordLink)
+                                }
+                            } else {
+                                Text(strings.phoneCodeSent(phoneCodeSentTo))
+                                OutlinedTextField(
+                                    value = smsCode,
+                                    onValueChange = { smsCode = it.filter { digit -> digit in '0'..'9' }.take(6) },
+                                    label = { Text(strings.phoneCodeLabel) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    modifier = Modifier.fillMaxWidth().testTag("sms_code_input")
+                                )
+                                Button(
+                                    onClick = { onVerifyPhoneCode(smsCode) },
+                                    enabled = smsCode.length == 6 && !isLoading,
+                                    modifier = Modifier.fillMaxWidth().testTag("verify_sms_code_button")
+                                ) {
+                                    Text(strings.verifyPhoneCode)
+                                }
+                                TextButton(onClick = onChangePhoneNumber, enabled = !isLoading) {
+                                    Text(strings.changePhoneNumber)
+                                }
                             }
                         }
                     }

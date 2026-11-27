@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,12 +16,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,25 +49,29 @@ import com.example.i18n.AppStrings
 import com.example.model.ChartMetric
 import com.example.model.Device
 import com.example.model.Reading
+import com.example.model.SensorSnapshot
+import com.example.model.SafetyLevel
 import com.example.model.TimeRange
-import com.example.ui.components.BatteryElectricalGaugesCard
+import com.example.ui.components.CircularTelemetryGauge
 import com.example.ui.components.Mq135Icon
-import com.example.ui.components.SingleMetricCard
+import com.example.ui.components.TvocIcon
 import com.example.ui.components.StatusGridCard
 import com.example.ui.components.TelemetryLineChart
-import com.example.ui.components.TemperaturePairCard
-import com.example.ui.components.TvocIcon
-import com.example.ui.components.formatMetricInt
+import com.example.ui.ChargingUiState
 import com.example.ui.theme.StatusGreen
 import com.example.ui.theme.StatusRed
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun DashboardScreen(
     device: Device?,
     latestReading: Reading?,
     secondsSinceLastUpdate: Long?,
-    isDeviceOffline: Boolean,
-    isRealtimeConnected: Boolean,
+    currentEpochSec: Long,
+    charging: ChargingUiState?,
+    onRequestCharging: (Boolean) -> Unit,
     backfillPercent: Int?,
     selectedRange: TimeRange,
     selectedMetric: ChartMetric,
@@ -75,6 +81,7 @@ fun DashboardScreen(
     onSelectRange: (TimeRange) -> Unit,
     onSelectMetric: (ChartMetric) -> Unit,
     onRefresh: () -> Unit,
+    onChangeWifi: (Device) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Scaffold(
@@ -85,11 +92,9 @@ fun DashboardScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            val isWide = maxWidth >= 600.dp
-            val topGridHeight = if (isWide) 96.dp else 176.dp
             val reservedHeight = 54.dp +
                 (if (backfillPercent != null) 60.dp else 0.dp) +
-                topGridHeight +
+                180.dp +
                 156.dp +
                 60.dp
             val chartHeight = (maxHeight - reservedHeight).coerceAtLeast(290.dp)
@@ -116,70 +121,38 @@ fun DashboardScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(
-                                    color = if (isRealtimeConnected) StatusGreen else MaterialTheme.colorScheme.outline,
-                                    shape = CircleShape
-                                )
-                        )
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (secondsSinceLastUpdate != null) {
-                            val label = if (secondsSinceLastUpdate < 60) {
-                                strings.lastUpdatedSecondsAgo(secondsSinceLastUpdate)
-                            } else {
-                                strings.lastUpdatedMinutesAgo(secondsSinceLastUpdate / 60)
-                            }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("last_updated_label")
-                            )
+                        val label = when {
+                            secondsSinceLastUpdate == null -> strings.awaitingSensorHint
+                            secondsSinceLastUpdate < 60 -> strings.lastUpdatedSecondsAgo(secondsSinceLastUpdate)
+                            else -> strings.lastUpdatedMinutesAgo(secondsSinceLastUpdate / 60)
                         }
-                        if (isDeviceOffline) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = StatusRed.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.4f)),
-                                modifier = Modifier.testTag("device_offline_badge")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.WifiOff,
-                                        contentDescription = null,
-                                        tint = StatusRed,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = strings.deviceOfflineBadge,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                                        color = StatusRed
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("last_updated_label")
+                        )
                     }
                 }
 
                 Row {
                     IconButton(onClick = onRefresh, modifier = Modifier.testTag("refresh_button")) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                        Icon(Icons.Rounded.Refresh, contentDescription = strings.refreshBtn)
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("settings_button")) {
                         Icon(Icons.Rounded.Settings, contentDescription = strings.settingsTitle)
                     }
                 }
+            }
+
+            if (device != null) {
+                DeviceConnectionStatus(device, charging?.connection?.isOnline, strings, onChangeWifi)
+                ChargingControlCard(charging, strings, onRequestCharging)
             }
 
             if (backfillPercent != null) {
@@ -205,102 +178,15 @@ fun DashboardScreen(
                 }
             }
 
-            // TOP SECTION: 4 cards in 2x2 grid on phones, 1x4 row on wide screens
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(topGridHeight)
-            ) {
-                if (isWide) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        StatusGridCard(
-                            reading = latestReading,
-                            strings = strings,
-                            modifier = Modifier.weight(1f).fillMaxSize()
-                        )
-                        SingleMetricCard(
-                            title = strings.mq135Label,
-                            valueText = formatMetricInt(latestReading?.mq135),
-                            unit = "idx",
-                            level = latestReading?.let { ThresholdsConfig.evaluateMq135(it.mq135) },
-                            icon = Mq135Icon,
-                            testTag = "card_mq135",
-                            modifier = Modifier.weight(1f).fillMaxSize()
-                        )
-                        SingleMetricCard(
-                            title = strings.tvocLabel,
-                            valueText = formatMetricInt(latestReading?.tvocs),
-                            unit = "ppb",
-                            level = latestReading?.let { ThresholdsConfig.evaluateTvoc(it.tvocs) },
-                            icon = TvocIcon,
-                            testTag = "card_tvoc",
-                            modifier = Modifier.weight(1f).fillMaxSize()
-                        )
-                        TemperaturePairCard(
-                            reading = latestReading,
-                            strings = strings,
-                            modifier = Modifier.weight(1f).fillMaxSize()
-                        )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StatusGridCard(
-                                reading = latestReading,
-                                strings = strings,
-                                modifier = Modifier.weight(1f).fillMaxSize()
-                            )
-                            SingleMetricCard(
-                                title = strings.mq135Label,
-                                valueText = formatMetricInt(latestReading?.mq135),
-                                unit = "idx",
-                                level = latestReading?.let { ThresholdsConfig.evaluateMq135(it.mq135) },
-                                icon = Mq135Icon,
-                                testTag = "card_mq135",
-                                modifier = Modifier.weight(1f).fillMaxSize()
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SingleMetricCard(
-                                title = strings.tvocLabel,
-                                valueText = formatMetricInt(latestReading?.tvocs),
-                                unit = "ppb",
-                                level = latestReading?.let { ThresholdsConfig.evaluateTvoc(it.tvocs) },
-                                icon = TvocIcon,
-                                testTag = "card_tvoc",
-                                modifier = Modifier.weight(1f).fillMaxSize()
-                            )
-                            TemperaturePairCard(
-                                reading = latestReading,
-                                strings = strings,
-                                modifier = Modifier.weight(1f).fillMaxSize()
-                            )
-                        }
-                    }
-                }
-            }
-
-            // REAL-TIME ELECTRICAL & HEALTH CIRCULAR GAUGES
-            BatteryElectricalGaugesCard(
-                reading = latestReading,
-                strings = strings
+            StatusGridCard(
+                reading = latestReading?.takeIf {
+                    secondsSinceLastUpdate != null && secondsSinceLastUpdate < SensorSnapshot.STALE_AFTER_SECONDS
+                },
+                strings = strings,
+                modifier = Modifier.fillMaxWidth().height(88.dp)
             )
+
+            SensorSnapshotGauges(charging?.sensorSnapshot, currentEpochSec, strings)
 
             // CHART CONTAINER: Time range selector & metric switcher
             Card(
@@ -370,6 +256,222 @@ fun DashboardScreen(
                     )
                 }
             }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SensorSnapshotGauges(snapshot: SensorSnapshot?, nowEpochSec: Long, strings: AppStrings) {
+    val fresh = snapshot?.isStaleAt(nowEpochSec) == false
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("sensor_gauges"),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(strings.sensorSnapshotTitle, style = MaterialTheme.typography.titleMedium)
+            SensorSnapshotTiming(snapshot, nowEpochSec, strings)
+            Row(Modifier.fillMaxWidth()) {
+                val mq135 = snapshot?.mq135Raw?.toDouble()
+                val tvoc = snapshot?.tvocPpb?.toDouble()
+                val temperature = snapshot?.ambientTemperature
+                SnapshotGauge(
+                    strings.mq135Label, mq135, "ADC", 4095, Mq135Icon, "gauge_mq135",
+                    if (fresh) mq135?.let(ThresholdsConfig::evaluateMq135) else null,
+                    strings.sensorUnavailable, Modifier.weight(1f)
+                )
+                SnapshotGauge(
+                    strings.tvocLabel, tvoc, "ppb", 3000, TvocIcon, "gauge_tvoc",
+                    if (fresh) tvoc?.let(ThresholdsConfig::evaluateTvoc) else null,
+                    strings.sensorUnavailable, Modifier.weight(1f)
+                )
+                SnapshotGauge(
+                    strings.temperatureLabel, temperature, "°C", 60,
+                    Icons.Rounded.Thermostat, "gauge_ambient_temperature",
+                    if (fresh) temperature?.let(ThresholdsConfig::evaluateTemperature) else null,
+                    strings.sensorUnavailable, Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SnapshotGauge(
+    label: String,
+    value: Double?,
+    unit: String,
+    scale: Int,
+    icon: ImageVector,
+    tag: String,
+    level: SafetyLevel?,
+    unavailable: String,
+    modifier: Modifier
+) {
+    CircularTelemetryGauge(
+        label = label,
+        valueText = value?.let {
+            if (unit == "°C") String.format(Locale.getDefault(), "%.1f", it) else it.toInt().toString()
+        } ?: "--",
+        unit = unit,
+        progress = value?.let { (it / scale).toFloat().coerceIn(0f, 1f) } ?: 0f,
+        level = level,
+        icon = icon,
+        rangeHint = "0–$scale $unit",
+        awaitingHint = unavailable,
+        hasValue = value != null,
+        testTag = tag,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun SensorSnapshotTiming(snapshot: SensorSnapshot?, nowEpochSec: Long, strings: AppStrings) {
+    val sampleTime = snapshot?.sampleEpochSec?.let {
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(it * 1000L))
+    }
+    Text(
+        sampleTime?.let(strings.sensorSampleTime) ?: strings.sensorSampleTimeUnknown,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (snapshot?.isStaleAt(nowEpochSec) == true) {
+        Text(
+            strings.sensorSnapshotStale,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("stale_sensor_snapshot")
+        )
+    }
+}
+
+@Composable
+internal fun SensorSnapshotCard(snapshot: SensorSnapshot?, nowEpochSec: Long, strings: AppStrings) {
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("sensor_snapshot"),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(strings.sensorSnapshotTitle, style = MaterialTheme.typography.titleMedium)
+            SensorSnapshotTiming(snapshot, nowEpochSec, strings)
+            SensorSnapshotRow(
+                strings.roomTempLabel,
+                snapshot?.ambientTemperature?.let { String.format(Locale.getDefault(), "%.1f °C", it) },
+                strings
+            )
+            SensorSnapshotRow(
+                strings.batteryTempLabel,
+                snapshot?.batteryTemperature?.let { String.format(Locale.getDefault(), "%.1f °C", it) },
+                strings
+            )
+            SensorSnapshotRow(strings.mq135Label, snapshot?.mq135Raw?.let { "$it ADC" }, strings)
+            SensorSnapshotRow(strings.tvocLabel, snapshot?.tvocPpb?.let { "$it ppb" }, strings)
+        }
+    }
+}
+
+@Composable
+private fun SensorSnapshotRow(label: String, value: String?, strings: AppStrings) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            value ?: strings.sensorUnavailable,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (value == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun ChargingControlCard(
+    charging: ChargingUiState?,
+    strings: AppStrings,
+    onRequestCharging: (Boolean) -> Unit
+) {
+    val status = charging?.status
+    val label = when (status?.reportedOn) {
+        true -> strings.chargeOutputOn
+        false -> strings.chargeOutputOff
+        null -> strings.chargeOutputUnknown
+    }
+    Card(modifier = Modifier.fillMaxWidth().testTag("charging_control")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(strings.chargingTitle, style = MaterialTheme.typography.titleMedium)
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            val detail = when {
+                charging?.commandFailed == true -> strings.chargeCommandFailed
+                charging?.sending == true -> strings.chargeSending
+                status?.reportedOn != null && status.reportedOn != status.requestedOn -> strings.chargePending
+                status?.reportedOn == false && !status.ready -> strings.chargeNotReady
+                else -> null
+            }
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onRequestCharging(false) },
+                    enabled = charging?.sending != true,
+                    modifier = Modifier.weight(1f)
+                ) { Text(strings.chargeStop) }
+                OutlinedButton(
+                    onClick = { onRequestCharging(true) },
+                    enabled = charging?.sending != true && status?.ready == true &&
+                        status.reportedOn == false && !status.requestedOn,
+                    modifier = Modifier.weight(1f)
+                ) { Text(strings.chargeStart) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceConnectionStatus(
+    device: Device,
+    isOnline: Boolean?,
+    strings: AppStrings,
+    onChangeWifi: (Device) -> Unit
+) {
+    val isOffline = isOnline == false
+    val status = when (isOnline) {
+        true -> strings.deviceOnlineBadge
+        false -> strings.deviceOfflineBadge
+        null -> strings.deviceConnectionUnknown
+    }
+    val tint = when (isOnline) {
+        true -> StatusGreen
+        false -> StatusRed
+        null -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag(if (isOffline) "device_offline_badge" else "device_connection_status"),
+        shape = RoundedCornerShape(16.dp),
+        color = tint.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    if (isOffline) Icons.Rounded.WifiOff else Icons.Rounded.Wifi,
+                    contentDescription = null,
+                    tint = tint
+                )
+                Text(status, style = MaterialTheme.typography.titleSmall)
+            }
+            if (isOffline) {
+                Text(strings.offlineDetails, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { onChangeWifi(device) }) {
+                    Text(strings.changeWifi)
+                }
             }
         }
     }

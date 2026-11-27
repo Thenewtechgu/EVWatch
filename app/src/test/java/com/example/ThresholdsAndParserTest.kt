@@ -15,8 +15,8 @@ class ThresholdsAndParserTest {
 
     @Test
     fun thresholdsEvaluateCorrectly() {
-        assertEquals(SafetyLevel.GREEN, ThresholdsConfig.evaluateMq135(700.0))
-        assertEquals(SafetyLevel.YELLOW, ThresholdsConfig.evaluateMq135(701.0))
+        assertEquals(SafetyLevel.GREEN, ThresholdsConfig.evaluateMq135(749.0))
+        assertEquals(SafetyLevel.YELLOW, ThresholdsConfig.evaluateMq135(750.0))
         assertEquals(SafetyLevel.RED, ThresholdsConfig.evaluateMq135(1001.0))
 
         assertEquals(SafetyLevel.GREEN, ThresholdsConfig.evaluateTvoc(1500.0))

@@ -105,6 +105,14 @@ fun BatteryElectricalGaugesCard(
                 overflow = TextOverflow.Ellipsis
             )
 
+            if (voltageVal == null && currentVal == null && healthVal == null) {
+                Text(
+                    strings.electricalTelemetryUnavailable,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -118,7 +126,7 @@ fun BatteryElectricalGaugesCard(
                     level = voltageLevel,
                     icon = Icons.Rounded.Bolt,
                     rangeHint = "0–${ThresholdsConfig.BATTERY_VOLTAGE_MAX.toInt()}V",
-                    awaitingHint = strings.awaitingSensorHint,
+                    awaitingHint = strings.sensorUnavailable,
                     hasValue = voltageVal != null,
                     testTag = "gauge_voltage",
                     modifier = Modifier.weight(1f)
@@ -132,7 +140,7 @@ fun BatteryElectricalGaugesCard(
                     level = currentLevel,
                     icon = Icons.Rounded.Speed,
                     rangeHint = "0–${ThresholdsConfig.BATTERY_CURRENT_MAX.toInt()}A",
-                    awaitingHint = strings.awaitingSensorHint,
+                    awaitingHint = strings.sensorUnavailable,
                     hasValue = currentVal != null,
                     testTag = "gauge_current",
                     modifier = Modifier.weight(1f)
@@ -146,7 +154,7 @@ fun BatteryElectricalGaugesCard(
                     level = healthLevel,
                     icon = Icons.Rounded.BatteryChargingFull,
                     rangeHint = "SoH",
-                    awaitingHint = strings.awaitingSensorHint,
+                    awaitingHint = strings.sensorUnavailable,
                     hasValue = healthVal != null,
                     testTag = "gauge_health",
                     modifier = Modifier.weight(1f)

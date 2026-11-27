@@ -2,18 +2,22 @@ package com.example
 
 import android.app.Activity
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -30,6 +35,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.awaitResult
@@ -42,16 +48,17 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.BatterySafeTheme
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.analytics.analytics
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -88,7 +95,11 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
-                        Lifecycle.Event.ON_START -> viewModel.setForegroundActive(true)
+                        Lifecycle.Event.ON_START -> {
+                            viewModel.setForegroundActive(true)
+                            viewModel.resumePhoneVerification(this@MainActivity)
+                            viewModel.refreshAccount()
+                        }
                         Lifecycle.Event.ON_STOP -> viewModel.setForegroundActive(false)
                         else -> Unit
                     }
@@ -99,33 +110,37 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Silent auto-sign-in attempt on cold start when signed out
-            LaunchedEffect(Unit) {
-                if (Firebase.auth.currentUser == null) {
-                    attemptAutoSignIn(
-                        context = context,
-                        credentialManager = credentialManager,
-                        onAuthSuccess = {
-                            currentUser = Firebase.auth.currentUser
-                        },
-                        onUnauthenticated = {
-                            viewModel.markInitializedUnauthenticated()
-                        }
-                    )
-                }
-            }
-
             // Sync ViewModel state when FirebaseAuth user changes
             LaunchedEffect(currentUser?.uid) {
                 val user = currentUser
                 if (user != null) {
-                    viewModel.onUserAuthenticated(user.uid, user.email.orEmpty())
-                } else if (!state.isInitializing) {
+                    viewModel.onUserAuthenticated(user.uid, user.email ?: user.phoneNumber.orEmpty())
+                } else {
                     viewModel.markInitializedUnauthenticated()
                 }
             }
 
-            BatterySafeTheme {
+            val shouldPollDevice = state.authScreen == AppScreen.DASHBOARD ||
+                (state.authScreen == AppScreen.SETTINGS && state.preferences.debugMode)
+            LaunchedEffect(currentUser?.uid, shouldPollDevice, state.isInitializing, state.activeDevice?.deviceId, lifecycleOwner) {
+                val uid = currentUser?.uid
+                val deviceId = state.activeDevice?.deviceId
+                if (uid != null && !state.isInitializing && shouldPollDevice && deviceId != null) {
+                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        viewModel.monitorCharging(uid, deviceId)
+                    }
+                }
+            }
+
+            val darkTheme = state.preferences.darkMode ?: isSystemInDarkTheme()
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
+
+            BatterySafeTheme(darkTheme = darkTheme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val user = currentUser
                     if (user == null) {
@@ -140,6 +155,10 @@ class MainActivity : ComponentActivity() {
                                     strings = strings,
                                     isLoading = state.authLoading,
                                     errorMessage = state.authError,
+                                    phoneCodeSentTo = state.phoneCodeSentTo,
+                                    onSendPhoneCode = { viewModel.sendPhoneCode(this@MainActivity, it) },
+                                    onVerifyPhoneCode = viewModel::verifyPhoneCode,
+                                    onChangePhoneNumber = viewModel::cancelPhoneVerification,
                                     resetPasswordLoading = state.resetPasswordLoading,
                                     resetPasswordSent = state.resetPasswordSent,
                                     resetPasswordError = state.resetPasswordError,
@@ -147,7 +166,8 @@ class MainActivity : ComponentActivity() {
                                     onGoogleSignInClick = {
                                         viewModel.setAuthLoading(true, null)
                                         onGoogleSignInClicked(
-                                            context = context,
+                                            activity = this@MainActivity,
+                                            networkError = strings.googleSignInNetworkError,
                                             credentialManager = credentialManager,
                                             scope = scope,
                                             onAuthSuccess = {
@@ -162,6 +182,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         )
                                     },
+                                    onEmailSignIn = viewModel::signInWithEmail,
                                     onSendResetEmail = viewModel::sendPasswordResetEmail,
                                     onClearResetFeedback = viewModel::clearResetPasswordFeedback,
                                     onBackToHome = viewModel::backToHomeFromLogin
@@ -190,11 +211,12 @@ class MainActivity : ComponentActivity() {
                                         scannedDevices = state.scannedDevices,
                                         wifiNetworks = state.wifiNetworks,
                                         selectedSsid = state.selectedSsid,
+                                        wifiChangeDevice = state.wifiChangeDevice,
                                         bleError = state.bleError,
-                                        canNavigateBack = state.canNavigateBackFromConnect,
                                         onStartScan = viewModel::startBleScan,
                                         onSelectBleDevice = viewModel::selectBleDevice,
                                         onChooseSsid = viewModel::chooseSsid,
+                                        onRescanWifi = viewModel::rescanWifi,
                                         onBackToWifiList = viewModel::backToWifiList,
                                         onSendCredentials = viewModel::sendWifiCredentials,
                                         onRetry = viewModel::retryBle,
@@ -206,13 +228,27 @@ class MainActivity : ComponentActivity() {
                                         language = state.language,
                                         strings = strings,
                                         userEmail = state.userEmail,
+                                        accountDisplayName = state.accountDisplayName,
+                                        accountEmail = state.accountEmail,
+                                        preferences = state.preferences,
+                                        darkTheme = darkTheme,
+                                        sensorSnapshot = state.charging?.takeIf { it.deviceId == state.activeDevice?.deviceId }?.sensorSnapshot,
+                                        currentEpochSec = state.currentEpochSec,
+                                        settingsBusy = state.settingsBusy,
+                                        settingsMessage = state.settingsMessage,
+                                        onPreferencesChange = viewModel::setPreferences,
+                                        onSaveName = viewModel::saveAccountName,
+                                        onChangeEmail = viewModel::changeAccountEmail,
+                                        onChangePassword = viewModel::changeAccountPassword,
+                                        onRenameDevice = viewModel::renameDevice,
                                         devices = state.devices,
                                         activeDevice = state.activeDevice,
                                         cacheClearedNotice = state.cacheClearedNotice,
                                         onLanguageChange = viewModel::setLanguage,
                                         onSelectDevice = viewModel::selectActiveDevice,
                                         onRemoveDevice = viewModel::removeDevice,
-                                        onAddOrChangeDevice = viewModel::openConnectDevice,
+                                        onAddOrChangeDevice = { viewModel.openConnectDevice() },
+                                        onChangeWifi = viewModel::openConnectDevice,
                                         onClearCache = viewModel::clearLocalCache,
                                         onSignOut = {
                                             scope.launch {
@@ -237,8 +273,9 @@ class MainActivity : ComponentActivity() {
                                         device = state.activeDevice,
                                         latestReading = state.latestReading,
                                         secondsSinceLastUpdate = state.secondsSinceLastUpdate,
-                                        isDeviceOffline = state.isDeviceOffline,
-                                        isRealtimeConnected = state.isRealtimeConnected,
+                                        currentEpochSec = state.currentEpochSec,
+                                        charging = state.charging?.takeIf { it.deviceId == state.activeDevice?.deviceId },
+                                        onRequestCharging = viewModel::requestCharging,
                                         backfillPercent = state.backfillPercent,
                                         selectedRange = state.selectedRange,
                                         selectedMetric = state.selectedMetric,
@@ -248,6 +285,7 @@ class MainActivity : ComponentActivity() {
                                         onSelectRange = viewModel::selectTimeRange,
                                         onSelectMetric = viewModel::selectChartMetric,
                                         onRefresh = viewModel::refreshDashboard,
+                                        onChangeWifi = viewModel::openConnectDevice,
                                         onOpenSettings = viewModel::openSettings
                                     )
                                 }
@@ -260,57 +298,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private suspend fun attemptAutoSignIn(
-    context: Context,
-    credentialManager: CredentialManager,
-    onAuthSuccess: () -> Unit,
-    onUnauthenticated: () -> Unit
-) {
-    if (Firebase.auth.currentUser != null) {
-        onAuthSuccess()
-        return
-    }
-    val clientId = runCatching { context.getString(R.string.default_web_client_id) }
-        .getOrNull()
-        ?.takeIf { it.isNotBlank() }
-    if (clientId == null) {
-        onUnauthenticated()
-        return
-    }
-
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
-
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
-        .build()
-
-    try {
-        val cred = credentialManager.getCredential(context, request).credential
-        if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-            val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-            Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).awaitResult()
-            onAuthSuccess()
-        } else {
-            onUnauthenticated()
-        }
-    } catch (_: Exception) {
-        onUnauthenticated()
-    }
-}
-
 private fun onGoogleSignInClicked(
-    context: Context,
+    activity: Activity,
+    networkError: String,
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     onAuthCancelled: () -> Unit
 ) {
-    val clientId = runCatching { context.getString(R.string.default_web_client_id) }
+    if (!activity.hasNetworkCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+        onAuthError(networkError)
+        return
+    }
+
+    val clientId = runCatching { activity.getString(R.string.default_web_client_id) }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
     if (clientId == null) {
@@ -325,7 +327,7 @@ private fun onGoogleSignInClicked(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context as Activity, request).credential
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).awaitResult()
@@ -334,11 +336,24 @@ private fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            if (activity.hasNetworkCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                onAuthCancelled()
+            } else {
+                onAuthError(networkError)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseNetworkException) {
+            Log.w("Auth", "Network error while signing in with Google", e)
+            onAuthError(networkError)
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Sign in failed")
         }
     }
+}
+
+private fun Context.hasNetworkCapability(capability: Int): Boolean {
+    val manager = getSystemService(ConnectivityManager::class.java) ?: return false
+    return manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(capability) == true
 }

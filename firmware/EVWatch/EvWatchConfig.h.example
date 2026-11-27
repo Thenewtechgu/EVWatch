@@ -1,0 +1,10 @@
+#pragma once
+
+// Copy to EvWatchConfig.h and configure the outputs for your exact board.
+// Leave any unused output at -1. Use a verified root CA PEM for the Supabase endpoint.
+#define EVWATCH_RELAY_PIN -1
+#define EVWATCH_BUZZER_PIN -1
+#define EVWATCH_GREEN_PIN -1
+#define EVWATCH_YELLOW_PIN -1
+#define EVWATCH_RED_PIN -1
+#define EVWATCH_ROOT_CA ""

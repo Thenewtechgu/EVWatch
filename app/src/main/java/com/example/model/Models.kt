@@ -27,6 +27,40 @@ data class Device(
     val createdAt: String
 )
 
+data class ChargingStatus(
+    val session: String?,
+    val reportedOn: Boolean?,
+    val ready: Boolean,
+    val requestedOn: Boolean,
+    val sensorSnapshot: SensorSnapshot? = null
+)
+
+data class SensorSnapshot(
+    val sampleEpochSec: Long?,
+    val ambientTemperature: Double?,
+    val batteryTemperature: Double?,
+    val mq135Raw: Int?,
+    val tvocPpb: Int?
+) {
+    fun isStaleAt(nowEpochSec: Long): Boolean =
+        sampleEpochSec == null || nowEpochSec - sampleEpochSec >= STALE_AFTER_SECONDS ||
+            sampleEpochSec - nowEpochSec > 30L
+
+    companion object {
+        const val STALE_AFTER_SECONDS = 25L
+    }
+}
+
+data class DeviceConnection(
+    val isOnline: Boolean,
+    private val verifiedAtMs: Long
+) {
+    fun isFreshAt(nowMs: Long): Boolean = nowMs - verifiedAtMs < 15_000L
+}
+
+fun ChargingStatus.toDeviceConnection(verifiedAtMs: Long): DeviceConnection =
+    DeviceConnection(isOnline = session != null, verifiedAtMs = verifiedAtMs)
+
 data class Reading(
     val tsEpochSec: Long,
     val rTemp: Double,
@@ -60,7 +94,6 @@ enum class BleProvisionState {
     CHOOSE_NETWORK,
     ENTERING_PASSWORD,
     CONNECTING,
-    WAITING_FIRST_READING,
     SUCCESS,
     ERROR
 }
