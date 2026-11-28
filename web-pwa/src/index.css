@@ -30,9 +30,9 @@ a, button, select { -webkit-tap-highlight-color: transparent; }
 .nav-actions, .actions { gap: 12px; }
 .brand { gap: 10px; font-size: 20px; font-weight: 760; letter-spacing: -.04em; }
 .brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; color: var(--mint); background: #20392e; }
-.lang, .range { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: #0d1814; width: fit-content; }
-.lang button, .range button { min-height: 35px; padding-inline: 10px; font-size: 14px; color: var(--muted); border-radius: 6px; }
-.lang button[aria-pressed=true], .range button[aria-pressed=true] { background: #263b32; color: var(--ink); }
+.lang, .range, .metric-options { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: #0d1814; width: fit-content; }
+.lang button, .range button, .metric-options button { min-height: 35px; padding-inline: 10px; font-size: 14px; color: var(--muted); border-radius: 6px; }
+.lang button[aria-pressed=true], .range button[aria-pressed=true], .metric-options button[aria-pressed=true] { background: #263b32; color: var(--ink); }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 11px 17px; border-radius: 9px; min-height: 43px; font-size: 14px; font-weight: 700; text-align: center; border: 1px solid transparent; }
 .button.primary { background: var(--mint); color: #0a2318; }
 .button.primary:hover { background: #a0fad2; }
@@ -81,12 +81,19 @@ main:has(.hero) { background: radial-gradient(ellipse at 78% 15%, #18322a 0%, tr
 .home-link { color: var(--muted); font-size: 14px; }
 .device { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); }
 select { max-width: 100%; color: var(--ink); background: #192a23; border: 1px solid #344a40; border-radius: 8px; padding: 8px 10px; font-size: 14px; min-height: 40px; }
-.reading-meta { color: var(--muted); font-size: 14px; margin-block: 20px 12px; }
+.air-status { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 18px; margin-block: 20px 12px; }
+.air-status h2 { display: flex; align-items: center; gap: 8px; font-size: 19px; margin: 0; }
+.air-status .tag { font-size: clamp(20px, 3vw, 26px); padding: 8px 14px; }
+.reading-meta { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
+.connection-warning { display: flex; align-items: center; gap: 9px; color: #ffdb87; background: #44371e; border-radius: 9px; padding: 12px; margin-block: 0 12px; }
+.connection-warning svg { flex-shrink: 0; }
 .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 11px; }
 .metric { padding: 15px; min-width: 0; }
 .metric h2 { font-size: 14px; color: var(--muted); margin-block: 8px 4px; }
 .metric strong { font-size: 24px; font-weight: 740; letter-spacing: -.03em; }
 .history { margin-top: 18px; padding: clamp(13px, 3vw, 24px); min-width: 0; }
+.history-header { flex-wrap: wrap; }
+.metric-options { max-width: 100%; flex-wrap: wrap; }
 .history-header h2 { font-size: 20px; font-weight: 710; }
 .range { margin-block: 13px; max-width: 100%; flex-wrap: wrap; }
 .chart { height: clamp(250px, 35vw, 380px); }

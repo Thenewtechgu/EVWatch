@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { signOut, type User } from "firebase/auth";
-import { Activity, Battery, Gauge, RefreshCw, Thermometer, Wind, Zap } from "lucide-react";
+import { Activity, CircleAlert, RefreshCw, Thermometer, Wind } from "lucide-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Header } from "../components";
 import { useI18n } from "../i18n/I18nContext";
@@ -15,36 +15,54 @@ const metrics = [
   { field: "r_temp", label: "ambient", unit: "°C", icon: Thermometer },
   { field: "mq135", label: "gas", unit: "", icon: Wind },
   { field: "tvocs", label: "voc", unit: "ppb", icon: Wind },
-  { field: "voltage", label: "voltage", unit: "V", icon: Zap },
-  { field: "current", label: "current", unit: "A", icon: Gauge },
-  { field: "health", label: "health", unit: "%", icon: Battery },
 ] as const;
 
+const livePollMs = 5_000;
+const offlineAfterMs = 30_000;
+
+function getAirStatus({ mq135, tvocs }: Reading): number | null {
+  // Match the Android gas sensor thresholds.
+  if ((mq135 !== null && mq135 > 1000) || (tvocs !== null && tvocs > 3000)) return 3;
+  if ((mq135 !== null && mq135 >= 750) || (tvocs !== null && tvocs > 1500)) return 2;
+  return mq135 !== null && tvocs !== null ? 1 : null;
+}
+
 function useSeries(user: User, device: string, range: Range, refresh: number, includeSnapshot = false) {
-  const [state, setState] = useState<{ points?: Reading[]; snapshot?: Reading | null; error: boolean }>({ error: false });
+  const [state, setState] = useState<{ points?: Reading[]; latest?: Reading; air?: { timestamp: number; status: number }; error: boolean }>({ error: false });
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    function receiveReading(reading: Reading | null | undefined) {
+      if (!active || !includeSnapshot || !reading) return;
+      const status = getAirStatus(reading);
+      setState((previous) => ({
+        ...previous,
+        latest: !previous.latest || reading.ts_epoch >= previous.latest.ts_epoch ? reading : previous.latest,
+        air: status !== null && (!previous.air || reading.ts_epoch >= previous.air.timestamp)
+          ? { timestamp: reading.ts_epoch, status }
+          : previous.air,
+      }));
+    }
+
     async function update() {
       try {
         const history = chart(user, device, range, controller.signal).then(
           (points) => {
             if (active) setState((previous) => ({ ...previous, points, error: false }));
+            receiveReading(points.at(-1));
           },
           () => {
             if (active) setState((previous) => ({ ...previous, error: true }));
           },
         );
         const snapshot = includeSnapshot
-          ? latestSnapshot(user, device, controller.signal).then((reading) => {
-            if (active) setState((previous) => ({ ...previous, snapshot: reading }));
-          })
+          ? latestSnapshot(user, device, controller.signal).then(receiveReading)
           : undefined;
         await Promise.allSettled([history, snapshot]);
       } finally {
-        if (active) timer = setTimeout(update, 30_000);
+        if (active) timer = setTimeout(update, includeSnapshot ? livePollMs : 30_000);
       }
     }
     void update();
@@ -59,15 +77,16 @@ function useSeries(user: User, device: string, range: Range, refresh: number, in
 
 type Controls = ReturnType<typeof useSeries>;
 
-type Metric = (typeof metrics)[number]["field"];
-type HistoryControls = { range: Range; setRange: (range: Range) => void; metric: Metric; setMetric: (metric: Metric) => void };
+const chartMetrics = metrics.filter((metric) => metric.field !== "r_temp");
+type Metric = (typeof chartMetrics)[number]["field"];
+type HistoryControls = { range: Range; setRange: (range: Range) => void; metric: Metric; setMetric: (metric: Metric) => void; offline: boolean };
 
-function History({ series, range, setRange, metric, setMetric }: HistoryControls & { series: Controls }) {
+function History({ series, range, setRange, metric, setMetric, offline }: HistoryControls & { series: Controls }) {
   const { lang } = useI18n();
   const c = web[lang];
   const selected = metrics.find((m) => m.field === metric) ?? metrics[0];
   const date = new Intl.DateTimeFormat(lang, range === "hour" || range === "day"
-    ? { hour: "2-digit", minute: "2-digit" }
+    ? { hour: "2-digit", minute: "2-digit", ...(range === "hour" && { second: "2-digit" }) }
     : { month: "short", day: "numeric" });
   const timeLabel = (value: number) => date.format(value * 1000);
   const hasPoints = series.points?.some((point) => point[metric] != null || (metric === "temp" && point.r_temp != null));
@@ -76,16 +95,18 @@ function History({ series, range, setRange, metric, setMetric }: HistoryControls
     <section className="panel history">
       <div className="split history-header">
         <h2>{c.history}</h2>
-        <label><span className="sr-only">{c.metric}</span>
-          <select value={metric} onChange={(event) => setMetric(event.target.value as typeof metric)}>
-            {metrics.map((m) => <option key={m.field} value={m.field}>{c[m.label]}</option>)}
-          </select>
-        </label>
+        <div className="metric-options" role="group" aria-label={c.metric}>
+          {chartMetrics.map(({ field, label }) => (
+            <button key={field} type="button" aria-pressed={field === metric} onClick={() => setMetric(field)}>
+              {field === "temp" ? c.temperature : c[label]}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="range">{ranges.map((r) => <button key={r} onClick={() => setRange(r)} aria-pressed={range === r}>{c[r]}</button>)}</div>
-      {series.error && <p role="alert" className="error">{c.requestError}</p>}
+      {series.error && range !== "hour" && <p role="alert" className="error">{c.requestError}</p>}
       {hasPoints ? (
-        <div className="chart" role="group" aria-label={c[selected.label]}>
+        <div className="chart" role="group" aria-label={metric === "temp" ? c.temperature : c[selected.label]}>
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={series.points} margin={{ top: 15, right: 14, bottom: 6, left: 0 }}>
               <CartesianGrid vertical={false} stroke="#2a3a33" />
@@ -98,7 +119,9 @@ function History({ series, range, setRange, metric, setMetric }: HistoryControls
             </LineChart>
           </ResponsiveContainer>
         </div>
-      ) : !series.error && <p className="empty" role="status">{series.points ? c.noReadings : c.loading}</p>}
+      ) : (!series.error || range === "hour") && <p className="empty" role="status">{
+        range === "hour" && !offline ? c.waitingForReadings : series.points || offline ? c.noReadings : c.loading
+      }</p>}
     </section>
   );
 }
@@ -108,24 +131,34 @@ function DeviceTelemetry({ user, device, refresh }: { user: User; device: string
   const c = web[lang];
   const [range, setRange] = useState<Range>("hour");
   const [metric, setMetric] = useState<Metric>("temp");
-  const historyControls = { range, setRange, metric, setMetric };
   const recent = useSeries(user, device, "hour", refresh, true);
-  const latestChartPoint = recent.points?.at(-1);
-  const latest = recent.snapshot && (!latestChartPoint || recent.snapshot.ts_epoch > latestChartPoint.ts_epoch)
-    ? recent.snapshot
-    : latestChartPoint;
-  const status = latest?.status;
+  const latest = recent.latest;
+  const [openedAt] = useState(Date.now);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const offline = now - (latest ? latest.ts_epoch * 1000 : openedAt) >= offlineAfterMs;
+  const historyControls = { range, setRange, metric, setMetric, offline };
+  const status = recent.air?.status;
   const statusLabel = status === 1 ? c.normal : status === 2 ? c.warning : status === 3 ? c.danger : c.unknown;
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 2 });
-  const date = new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" });
+  const date = new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "medium" });
 
   return (
     <>
-      <div className="split reading-meta">
-        <p role="status">{latest ? c.updated + " · " + date.format(latest.ts_epoch * 1000) : recent.error ? c.requestError : recent.points ? c.noRecent : c.loading}</p>
-        <span className="tag" data-status={status}>{statusLabel}</span>
-      </div>
-      {recent.error && latest && range !== "hour" && <p className="error" role="alert">{c.requestError}</p>}
+      <section className="panel air-status">
+        <div>
+          <h2><Wind size={20} aria-hidden="true" />{c.airStatus}</h2>
+          <p className="reading-meta">{latest ? c.updated + " · " + date.format(latest.ts_epoch * 1000) : offline ? c.noDeviceReading : c.waitingForReadings}</p>
+        </div>
+        <strong className="tag" data-status={status} role="status">
+          {status ? statusLabel : offline ? c.unknown : c.waitingForStatus}
+        </strong>
+      </section>
+      {offline && <p className="connection-warning" role="alert"><CircleAlert size={20} aria-hidden="true" />{c.connectionLost}</p>}
+
       <div className="metric-grid">
         {metrics.map(({ field, label, unit, icon: Icon }) => {
           const value = latest?.[field];
