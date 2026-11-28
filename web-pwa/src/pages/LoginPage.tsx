@@ -106,7 +106,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
           <button
             type="button"
             onClick={onBackToHome}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-[var(--line)] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             {t.homeBackBtn}
@@ -123,8 +123,8 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
               onClick={() => setLang("vi")}
               className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${
                 lang === "vi"
-                  ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-transparent"
-                  : "border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  ? "bg-[var(--blue)] text-[var(--on-blue)] border-transparent"
+                  : "border-[var(--line)] text-slate-600 dark:text-slate-300"
               }`}
             >
               VI
@@ -134,8 +134,8 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
               onClick={() => setLang("en")}
               className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${
                 lang === "en"
-                  ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-transparent"
-                  : "border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                  ? "bg-[var(--blue)] text-[var(--on-blue)] border-transparent"
+                  : "border-[var(--line)] text-slate-600 dark:text-slate-300"
               }`}
             >
               EN
@@ -146,10 +146,10 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
         {isForgotPassword ? (
           <form
             onSubmit={handleResetSubmit}
-            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-sm"
+            className="rounded-2xl bg-[var(--surface)] border border-[var(--line)] p-6 space-y-4 shadow-sm"
           >
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+              <div className="w-9 h-9 rounded-xl bg-[var(--bg)] flex items-center justify-center">
                 <KeyRound className="w-4 h-4 text-slate-700 dark:text-slate-200" />
               </div>
               <div>
@@ -170,7 +170,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
                 value={resetEmail}
                 onChange={(e) => setResetEmail(e.target.value)}
                 placeholder="name@example.com"
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
+                className="w-full rounded-xl border border-[var(--line)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--cyan)]"
               />
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {t.resetUsernameNote}
@@ -184,12 +184,12 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
               </div>
             )}
 
-            {error && <p className="text-xs text-red-500 font-medium">{error}</p>}
+            {error && <p className="text-xs text-[var(--danger-text)] font-medium">{error}</p>}
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold py-3 text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+              className="w-full rounded-xl bg-[var(--blue)] text-[var(--on-blue)] font-semibold py-3 text-sm flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               {t.sendResetEmailBtn}
@@ -210,7 +210,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
         ) : (
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3.5 shadow-sm"
+            className="rounded-2xl bg-[var(--surface)] border border-[var(--line)] p-6 space-y-3.5 shadow-sm"
           >
             <h1 className="text-lg font-bold">
               {isSignUp ? t.signUpTitle : t.loginTitle}
@@ -220,7 +220,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
               type="button"
               disabled={googleLoading}
               onClick={handleGoogleLogin}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/80 py-2.5 px-4 text-sm font-semibold flex items-center justify-center gap-2.5 disabled:opacity-50 transition-colors"
+              className="w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] hover:bg-slate-50 dark:hover:bg-slate-800/80 py-2.5 px-4 text-sm font-semibold flex items-center justify-center gap-2.5 disabled:opacity-50 transition-colors"
             >
               {googleLoading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -231,15 +231,15 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
             </button>
 
             <div className="relative flex items-center py-0.5">
-              <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+              <div className="flex-grow border-t border-[var(--line)]" />
               <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-slate-400">
                 {t.orDivider}
               </span>
-              <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+              <div className="flex-grow border-t border-[var(--line)]" />
             </div>
 
             {/* Toggle between No-Email Username and Email */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--bg)] p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -249,7 +249,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
                 }}
                 className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-colors ${
                   !useEmailMode
-                    ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
+                    ? "bg-[var(--surface)] text-slate-900 dark:text-white shadow-sm"
                     : "text-slate-500 dark:text-slate-400"
                 }`}
               >
@@ -264,7 +264,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
                 }}
                 className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-colors ${
                   useEmailMode
-                    ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
+                    ? "bg-[var(--surface)] text-slate-900 dark:text-white shadow-sm"
                     : "text-slate-500 dark:text-slate-400"
                 }`}
               >
@@ -284,7 +284,7 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 placeholder={useEmailMode ? "name@example.com" : "minh_ebike"}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
+                className="w-full rounded-xl border border-[var(--line)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--cyan)]"
               />
               {!useEmailMode && isSignUp && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -321,16 +321,16 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
                 minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
+                className="w-full rounded-xl border border-[var(--line)] bg-transparent px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--cyan)]"
               />
             </div>
 
-            {error && <p className="text-xs text-red-500 font-medium">{error}</p>}
+            {error && <p className="text-xs text-[var(--danger-text)] font-medium">{error}</p>}
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold py-3 text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+              className="w-full rounded-xl bg-[var(--blue)] text-[var(--on-blue)] font-semibold py-3 text-sm flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               {isSignUp ? t.signUp : t.signIn}

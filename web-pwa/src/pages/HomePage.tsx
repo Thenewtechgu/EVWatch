@@ -38,9 +38,9 @@ export function HomePage({ hasAccount }: { hasAccount: boolean }) {
               <div className="sample-grid" aria-hidden="true">
                 <div className="scale"><span>40°C</span><span>35°C</span><span>30°C</span><span>25°C</span></div>
                 <svg viewBox="0 0 500 152" preserveAspectRatio="none">
-                  <defs><linearGradient id="fill" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stopColor="#53f3b1" stopOpacity=".33"/><stop offset="1" stopColor="#53f3b1" stopOpacity="0"/></linearGradient></defs>
+                  <defs><linearGradient id="fill" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stopColor="var(--cyan)" stopOpacity=".33"/><stop offset="1" stopColor="var(--cyan)" stopOpacity="0"/></linearGradient></defs>
                   <path d="M0 112 C22 112 32 116 51 105 S80 82 103 94 S134 103 159 85 S189 85 218 73 S247 73 269 53 S298 26 320 46 S357 64 378 48 S410 43 431 56 S469 65 500 54 V152 H0Z" fill="url(#fill)"/>
-                  <path d="M0 112 C22 112 32 116 51 105 S80 82 103 94 S134 103 159 85 S189 85 218 73 S247 73 269 53 S298 26 320 46 S357 64 378 48 S410 43 431 56 S469 65 500 54" stroke="#68f6bc" strokeWidth="2.5" fill="none" vectorEffect="non-scaling-stroke"/>
+                  <path d="M0 112 C22 112 32 116 51 105 S80 82 103 94 S134 103 159 85 S189 85 218 73 S247 73 269 53 S298 26 320 46 S357 64 378 48 S410 43 431 56 S469 65 500 54" stroke="var(--chart-primary)" strokeWidth="3.5" fill="none" vectorEffect="non-scaling-stroke"/>
                 </svg>
               </div>
               <div className="sample-times" aria-hidden="true"><span>08:00</span><span>08:15</span><span>08:30</span><span>08:45</span></div>

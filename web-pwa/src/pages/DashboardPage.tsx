@@ -109,13 +109,13 @@ function History({ series, range, setRange, metric, setMetric, offline }: Histor
         <div className="chart" role="group" aria-label={metric === "temp" ? c.temperature : c[selected.label]}>
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={series.points} margin={{ top: 15, right: 14, bottom: 6, left: 0 }}>
-              <CartesianGrid vertical={false} stroke="#2a3a33" />
-              <XAxis dataKey="ts_epoch" type="number" domain={["dataMin", "dataMax"]} tickFormatter={timeLabel} tick={{ fill: "#afc0b9", fontSize: 13 }} minTickGap={26} />
-              <YAxis width={57} tick={{ fill: "#afc0b9", fontSize: 13 }} domain={["auto", "auto"]} />
-              <Tooltip labelFormatter={(value) => timeLabel(Number(value))} contentStyle={{ background: "#16241f", borderColor: "#344a40", borderRadius: 8 }} formatter={(value: number) => [new Intl.NumberFormat(lang, { maximumFractionDigits: 2 }).format(value) + (selected.unit ? " " + selected.unit : "")]} />
+              <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
+              <XAxis dataKey="ts_epoch" type="number" domain={["dataMin", "dataMax"]} tickFormatter={timeLabel} tick={{ fill: "var(--muted)", fontSize: 13 }} minTickGap={26} />
+              <YAxis width={57} tick={{ fill: "var(--muted)", fontSize: 13 }} domain={["auto", "auto"]} />
+              <Tooltip labelFormatter={(value) => timeLabel(Number(value))} contentStyle={{ background: "var(--surface)", borderColor: "var(--line)", borderRadius: 8 }} formatter={(value: number) => [new Intl.NumberFormat(lang, { maximumFractionDigits: 2 }).format(value) + (selected.unit ? " " + selected.unit : "")]} />
               <Legend />
-              <Line type="monotone" name={c[selected.label]} dataKey={selected.field} stroke="#74eec0" strokeWidth={2.5} dot={series.points!.length < 3} isAnimationActive={false} />
-              {metric === "temp" && <Line type="monotone" name={c.ambient} dataKey="r_temp" stroke="#83aaff" strokeWidth={2} dot={series.points!.length < 3} isAnimationActive={false} />}
+              <Line type="monotone" name={c[selected.label]} dataKey={selected.field} stroke="var(--chart-primary)" strokeWidth={3.5} dot={series.points!.length < 3} isAnimationActive={false} />
+              {metric === "temp" && <Line type="monotone" name={c.ambient} dataKey="r_temp" stroke="var(--chart-secondary)" strokeWidth={3} strokeDasharray="7 4" dot={series.points!.length < 3} isAnimationActive={false} />}
             </LineChart>
           </ResponsiveContainer>
         </div>
