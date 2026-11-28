@@ -7,7 +7,7 @@ export const telemetryConfigured = Boolean(baseUrl && publicKey);
 
 async function get<T>(
   user: User,
-  action: "devices" | "chart",
+  action: "devices" | "chart" | "charging",
   params: Record<string, string>,
   signal: AbortSignal,
 ): Promise<T> {
@@ -35,4 +35,30 @@ export async function listDevices(user: User, signal: AbortSignal) {
 export async function chart(user: User, deviceId: string, range: Range, signal: AbortSignal) {
   const payload = await get<{ points: Reading[] }>(user, "chart", { deviceId, range }, signal);
   return payload.points.sort((a, b) => a.ts_epoch - b.ts_epoch);
+}
+
+export async function latestSnapshot(user: User, deviceId: string, signal: AbortSignal): Promise<Reading | null> {
+  const { sensorSnapshot, sampleEpochSec } = await get<{
+    sensorSnapshot?: Partial<Pick<Reading, "r_temp" | "temp" | "mq135" | "tvocs">> | null;
+    sampleEpochSec?: number | null;
+  }>(user, "charging", { deviceId }, signal);
+
+  if (!sensorSnapshot || typeof sampleEpochSec !== "number" || !Number.isFinite(sampleEpochSec) || sampleEpochSec <= 0) {
+    return null;
+  }
+
+  const { r_temp, temp, mq135, tvocs } = sensorSnapshot;
+  if ([r_temp, temp, mq135, tvocs].every((value) => value == null)) return null;
+
+  return {
+    ts_epoch: sampleEpochSec,
+    r_temp: r_temp ?? null,
+    temp: temp ?? null,
+    mq135: mq135 ?? null,
+    tvocs: tvocs ?? null,
+    status: null,
+    voltage: null,
+    current: null,
+    health: null,
+  };
 }

@@ -6,7 +6,7 @@ import { Header } from "../components";
 import { useI18n } from "../i18n/I18nContext";
 import { web } from "../i18n/web";
 import { auth } from "../lib/firebase";
-import { chart, listDevices, telemetryConfigured } from "../lib/telemetry";
+import { chart, latestSnapshot, listDevices, telemetryConfigured } from "../lib/telemetry";
 import type { Device, Range, Reading } from "../types";
 
 const ranges: Range[] = ["hour", "day", "week", "two_weeks"];
@@ -20,8 +20,8 @@ const metrics = [
   { field: "health", label: "health", unit: "%", icon: Battery },
 ] as const;
 
-function useSeries(user: User, device: string, range: Range, refresh: number) {
-  const [state, setState] = useState<{ points?: Reading[]; error: boolean }>({ error: false });
+function useSeries(user: User, device: string, range: Range, refresh: number, includeSnapshot = false) {
+  const [state, setState] = useState<{ points?: Reading[]; snapshot?: Reading | null; error: boolean }>({ error: false });
 
   useEffect(() => {
     let active = true;
@@ -29,10 +29,20 @@ function useSeries(user: User, device: string, range: Range, refresh: number) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function update() {
       try {
-        const points = await chart(user, device, range, controller.signal);
-        if (active) setState({ points, error: false });
-      } catch {
-        if (active) setState((previous) => ({ ...previous, error: true }));
+        const history = chart(user, device, range, controller.signal).then(
+          (points) => {
+            if (active) setState((previous) => ({ ...previous, points, error: false }));
+          },
+          () => {
+            if (active) setState((previous) => ({ ...previous, error: true }));
+          },
+        );
+        const snapshot = includeSnapshot
+          ? latestSnapshot(user, device, controller.signal).then((reading) => {
+            if (active) setState((previous) => ({ ...previous, snapshot: reading }));
+          })
+          : undefined;
+        await Promise.allSettled([history, snapshot]);
       } finally {
         if (active) timer = setTimeout(update, 30_000);
       }
@@ -43,7 +53,7 @@ function useSeries(user: User, device: string, range: Range, refresh: number) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [user, device, range, refresh]);
+  }, [user, device, range, refresh, includeSnapshot]);
   return state;
 }
 
@@ -99,8 +109,11 @@ function DeviceTelemetry({ user, device, refresh }: { user: User; device: string
   const [range, setRange] = useState<Range>("hour");
   const [metric, setMetric] = useState<Metric>("temp");
   const historyControls = { range, setRange, metric, setMetric };
-  const recent = useSeries(user, device, "hour", refresh);
-  const latest = recent.points?.at(-1);
+  const recent = useSeries(user, device, "hour", refresh, true);
+  const latestChartPoint = recent.points?.at(-1);
+  const latest = recent.snapshot && (!latestChartPoint || recent.snapshot.ts_epoch > latestChartPoint.ts_epoch)
+    ? recent.snapshot
+    : latestChartPoint;
   const status = latest?.status;
   const statusLabel = status === 1 ? c.normal : status === 2 ? c.warning : status === 3 ? c.danger : c.unknown;
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 2 });

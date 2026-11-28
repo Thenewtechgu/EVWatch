@@ -14,4 +14,4 @@ Import the repository in Vercel and select `web-pwa` as the root directory. The 
 
 Add the Vercel hostname to Firebase Authentication → Settings → Authorized domains. Enable Google and Email/Password in Firebase if applicable to your account. To test sign-in locally, authorize `localhost` as well. Keep the Supabase `app-api` function configured for the same Firebase project.
 
-After deploying, sign in with an account that has a paired device, select the device and check its latest reading and history. With no paired device, the dashboard shows how to pair one on Android. The web app uses only the `devices` and `chart` GET actions. The existing Edge Function verifies the Firebase token and checks device ownership.
+After deploying, sign in with an account that has a paired device, select the device and check its latest reading and history. With no paired device, the dashboard shows how to pair one on Android. The web app uses the `devices` and `chart` GET actions and reads the latest ESP32 sensor snapshot through the `charging` GET action. The existing Edge Function verifies the Firebase token and checks device ownership.
