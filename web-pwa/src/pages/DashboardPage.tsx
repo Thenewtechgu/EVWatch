@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { signOut, type User } from "firebase/auth";
-import { Activity, CircleAlert, RefreshCw, Thermometer, Wind } from "lucide-react";
+import { Activity, RefreshCw, Thermometer, Wind } from "lucide-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Header } from "../components";
 import { useI18n } from "../i18n/I18nContext";
@@ -17,9 +17,6 @@ const metrics = [
   { field: "tvocs", label: "voc", unit: "ppb", icon: Wind },
 ] as const;
 
-const livePollMs = 5_000;
-const offlineAfterMs = 30_000;
-
 function getAirStatus({ mq135, tvocs }: Reading): number | null {
   // Match the Android gas sensor thresholds.
   if ((mq135 !== null && mq135 > 1000) || (tvocs !== null && tvocs > 3000)) return 3;
@@ -28,12 +25,11 @@ function getAirStatus({ mq135, tvocs }: Reading): number | null {
 }
 
 function useSeries(user: User, device: string, range: Range, refresh: number, includeSnapshot = false) {
-  const [state, setState] = useState<{ points?: Reading[]; latest?: Reading; air?: { timestamp: number; status: number }; error: boolean }>({ error: false });
+  const [state, setState] = useState<{ points?: Reading[]; latest?: Reading; air?: { timestamp: number; status: number }; error: boolean; loaded: boolean }>({ error: false, loaded: false });
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     function receiveReading(reading: Reading | null | undefined) {
       if (!active || !includeSnapshot || !reading) return;
       const status = getAirStatus(reading);
@@ -46,30 +42,24 @@ function useSeries(user: User, device: string, range: Range, refresh: number, in
       }));
     }
 
-    async function update() {
-      try {
-        const history = chart(user, device, range, controller.signal).then(
-          (points) => {
-            if (active) setState((previous) => ({ ...previous, points, error: false }));
-            receiveReading(points.at(-1));
-          },
-          () => {
-            if (active) setState((previous) => ({ ...previous, error: true }));
-          },
-        );
-        const snapshot = includeSnapshot
-          ? latestSnapshot(user, device, controller.signal).then(receiveReading)
-          : undefined;
-        await Promise.allSettled([history, snapshot]);
-      } finally {
-        if (active) timer = setTimeout(update, includeSnapshot ? livePollMs : 30_000);
-      }
-    }
-    void update();
+    const history = chart(user, device, range, controller.signal).then(
+      (points) => {
+        if (active) setState((previous) => ({ ...previous, points, error: false }));
+        receiveReading(points.at(-1));
+      },
+      () => {
+        if (active) setState((previous) => ({ ...previous, error: true }));
+      },
+    );
+    const snapshot = includeSnapshot
+      ? latestSnapshot(user, device, controller.signal).then(receiveReading)
+      : undefined;
+    void Promise.allSettled([history, snapshot]).then(() => {
+      if (active) setState((previous) => ({ ...previous, loaded: true }));
+    });
     return () => {
       active = false;
       controller.abort();
-      clearTimeout(timer);
     };
   }, [user, device, range, refresh, includeSnapshot]);
   return state;
@@ -79,9 +69,9 @@ type Controls = ReturnType<typeof useSeries>;
 
 const chartMetrics = metrics.filter((metric) => metric.field !== "r_temp");
 type Metric = (typeof chartMetrics)[number]["field"];
-type HistoryControls = { range: Range; setRange: (range: Range) => void; metric: Metric; setMetric: (metric: Metric) => void; offline: boolean };
+type HistoryControls = { range: Range; setRange: (range: Range) => void; metric: Metric; setMetric: (metric: Metric) => void };
 
-function History({ series, range, setRange, metric, setMetric, offline }: HistoryControls & { series: Controls }) {
+function History({ series, range, setRange, metric, setMetric }: HistoryControls & { series: Controls }) {
   const { lang } = useI18n();
   const c = web[lang];
   const selected = metrics.find((m) => m.field === metric) ?? metrics[0];
@@ -104,7 +94,7 @@ function History({ series, range, setRange, metric, setMetric, offline }: Histor
         </div>
       </div>
       <div className="range">{ranges.map((r) => <button key={r} onClick={() => setRange(r)} aria-pressed={range === r}>{c[r]}</button>)}</div>
-      {series.error && range !== "hour" && <p role="alert" className="error">{c.requestError}</p>}
+      {series.error && <p role="alert" className="error">{c.requestError}</p>}
       {hasPoints ? (
         <div className="chart" role="group" aria-label={metric === "temp" ? c.temperature : c[selected.label]}>
           <ResponsiveContainer width="100%" height="100%">
@@ -119,8 +109,8 @@ function History({ series, range, setRange, metric, setMetric, offline }: Histor
             </LineChart>
           </ResponsiveContainer>
         </div>
-      ) : (!series.error || range === "hour") && <p className="empty" role="status">{
-        range === "hour" && !offline ? c.waitingForReadings : series.points || offline ? c.noReadings : c.loading
+      ) : !series.error && <p className="empty" role="status">{
+        series.points ? c.noReadings : c.loading
       }</p>}
     </section>
   );
@@ -133,14 +123,7 @@ function DeviceTelemetry({ user, device, refresh }: { user: User; device: string
   const [metric, setMetric] = useState<Metric>("temp");
   const recent = useSeries(user, device, "hour", refresh, true);
   const latest = recent.latest;
-  const [openedAt] = useState(Date.now);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const offline = now - (latest ? latest.ts_epoch * 1000 : openedAt) >= offlineAfterMs;
-  const historyControls = { range, setRange, metric, setMetric, offline };
+  const historyControls = { range, setRange, metric, setMetric };
   const status = recent.air?.status;
   const statusLabel = status === 1 ? c.normal : status === 2 ? c.warning : status === 3 ? c.danger : c.unknown;
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 2 });
@@ -151,13 +134,12 @@ function DeviceTelemetry({ user, device, refresh }: { user: User; device: string
       <section className="panel air-status">
         <div>
           <h2><Wind size={20} aria-hidden="true" />{c.airStatus}</h2>
-          <p className="reading-meta">{latest ? c.updated + " · " + date.format(latest.ts_epoch * 1000) : offline ? c.noDeviceReading : c.waitingForReadings}</p>
+          <p className="reading-meta">{latest ? c.updated + " · " + date.format(latest.ts_epoch * 1000) : recent.loaded ? c.noDeviceReading : c.loading}</p>
         </div>
         <strong className="tag" data-status={status} role="status">
-          {status ? statusLabel : offline ? c.unknown : c.waitingForStatus}
+          {status ? statusLabel : recent.loaded ? c.unknown : c.loading}
         </strong>
       </section>
-      {offline && <p className="connection-warning" role="alert"><CircleAlert size={20} aria-hidden="true" />{c.connectionLost}</p>}
 
       <div className="metric-grid">
         {metrics.map(({ field, label, unit, icon: Icon }) => {
