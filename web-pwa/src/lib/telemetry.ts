@@ -5,11 +5,22 @@ const baseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
 const publicKey = import.meta.env.VITE_SUPABASE_PUBLIC_KEY?.trim();
 export const telemetryConfigured = Boolean(baseUrl && publicKey);
 
-async function get<T>(
+export class TelemetryError extends Error {
+  constructor(readonly status: number) {
+    super(`Telemetry request failed (${status})`);
+  }
+}
+
+export function accessLost(error: unknown) {
+  return error instanceof TelemetryError && error.status === 403;
+}
+
+async function request<T>(
   user: User,
-  action: "devices" | "chart" | "charging",
+  action: string,
   params: Record<string, string>,
-  signal: AbortSignal,
+  signal?: AbortSignal,
+  body?: Record<string, unknown>,
 ): Promise<T> {
   if (!baseUrl || !publicKey) throw new Error("Missing telemetry configuration");
   const url = new URL(baseUrl);
@@ -23,42 +34,89 @@ async function get<T>(
   });
   if (publicKey.split(".").length === 3) headers.set("Authorization", "Bearer " + publicKey);
 
-  const response = await fetch(url, { headers, signal, cache: "no-store" });
-  if (!response.ok) throw new Error("Telemetry request failed (" + response.status + ")");
+  if (body) headers.set("Content-Type", "application/json");
+  const response = await fetch(url, {
+    headers, signal: AbortSignal.any(signal ? [signal, AbortSignal.timeout(8_000)] : [AbortSignal.timeout(8_000)]), cache: "no-store",
+    method: body ? "POST" : "GET",
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) throw new TelemetryError(response.status);
   return response.json() as Promise<T>;
 }
 
 export async function listDevices(user: User, signal: AbortSignal) {
-  return (await get<{ devices: Device[] }>(user, "devices", {}, signal)).devices;
+  return (await request<{ devices: Device[] }>(user, "devices", {}, signal)).devices;
 }
 
 export async function chart(user: User, deviceId: string, range: Range, signal: AbortSignal) {
-  const payload = await get<{ points: Reading[] }>(user, "chart", { deviceId, range }, signal);
+  const payload = await request<{ points: Reading[] }>(user, "chart", { deviceId, range }, signal);
   return payload.points.sort((a, b) => a.ts_epoch - b.ts_epoch);
 }
 
-export async function latestSnapshot(user: User, deviceId: string, signal: AbortSignal): Promise<Reading | null> {
-  const { sensorSnapshot, sampleEpochSec } = await get<{
-    sensorSnapshot?: Partial<Pick<Reading, "r_temp" | "temp" | "mq135" | "tvocs">> | null;
-    sampleEpochSec?: number | null;
-  }>(user, "charging", { deviceId }, signal);
+type SnapshotSensors = Pick<Reading, "r_temp" | "temp" | "mq135" | "tvocs" | "source" | "timestampSource">;
 
-  if (!sensorSnapshot || typeof sampleEpochSec !== "number" || !Number.isFinite(sampleEpochSec) || sampleEpochSec <= 0) {
-    return null;
-  }
+export type Charging = {
+  session: string | null;
+  reportedOn: boolean | null;
+  commandedOn?: boolean | null;
+  relayFault?: boolean | null;
+  relayReportedAt?: string | null;
+  ready: boolean;
+  requestedOn: boolean;
+  sensorSnapshot?: Partial<SnapshotSensors> | null;
+  sampleEpochSec?: number | null;
+};
 
+export function charging(user: User, deviceId: string, signal: AbortSignal) {
+  return request<Charging>(user, "charging", { deviceId }, signal);
+}
+
+export function setCharging(user: User, deviceId: string, enabled: boolean, session: string | null, signal: AbortSignal) {
+  return request<Charging>(user, "charging", {}, signal, { deviceId, enabled, session });
+}
+
+export function snapshotReading({ sensorSnapshot, sampleEpochSec }: Charging): Reading | undefined {
+  if (!sensorSnapshot || typeof sampleEpochSec !== "number" || !Number.isFinite(sampleEpochSec) || sampleEpochSec <= 0) return;
   const { r_temp, temp, mq135, tvocs } = sensorSnapshot;
-  if ([r_temp, temp, mq135, tvocs].every((value) => value == null)) return null;
-
   return {
-    ts_epoch: sampleEpochSec,
-    r_temp: r_temp ?? null,
-    temp: temp ?? null,
-    mq135: mq135 ?? null,
-    tvocs: tvocs ?? null,
-    status: null,
-    voltage: null,
-    current: null,
-    health: null,
+    ts_epoch: sampleEpochSec, source: sensorSnapshot.source === "ble" ? "ble" : "direct",
+    timestampSource: sensorSnapshot.timestampSource, r_temp: r_temp ?? null, temp: temp ?? null,
+    mq135: mq135 ?? null, tvocs: tvocs ?? null,
+    status: null, voltage: null, current: null, health: null,
   };
+}
+
+export type DeviceShare = { recipient_uid: string; can_control_charger: boolean };
+export type PendingShare = DeviceShare & { recipient_name: string };
+export type ShareRecipient = { uid: string; name: string };
+export type IncomingShare = { id: string; device_name: string; sender_name: string; can_control_charger: boolean };
+
+export function findShareRecipient(user: User, deviceId: string, contact: string, signal: AbortSignal) {
+  return request<{ recipient: ShareRecipient | null }>(user, "share-recipient", {}, signal, { deviceId, contact });
+}
+
+export async function incomingShares(user: User, signal: AbortSignal) {
+  return (await request<{ requests: IncomingShare[] }>(user, "share-requests", {}, signal)).requests;
+}
+
+export async function respondToShare(user: User, requestId: string, accept: boolean, signal: AbortSignal) {
+  await request(user, "share-requests", {}, signal, { requestId, accept });
+}
+
+export async function cancelShare(user: User, deviceId: string, recipientUid: string, signal: AbortSignal) {
+  await request(user, "cancel-share-request", {}, signal, { deviceId, recipientUid });
+}
+
+export async function listShares(user: User, deviceId: string, signal: AbortSignal) {
+  return request<{ shares: DeviceShare[]; pending: PendingShare[] }>(user, "device-shares", { deviceId }, signal);
+}
+
+export async function setShare(user: User, deviceId: string, recipientUid: string, canControlCharger: boolean | null, signal: AbortSignal) {
+  await request(user, "device-shares", {}, signal, { deviceId, recipientUid, canControlCharger });
+}
+
+export function provisionExistingDevice(user: User, device: Device, signal: AbortSignal) {
+  return request<{ deviceId: string; deviceKey: string }>(user, "claim", {}, signal, {
+    deviceId: device.device_id, name: device.name || device.device_id,
+  });
 }

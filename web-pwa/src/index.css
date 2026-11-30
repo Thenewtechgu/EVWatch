@@ -126,3 +126,31 @@ select { max-width: 100%; color: var(--ink); background: #142743; border: 1px so
   .history-header { align-items: flex-start; flex-direction: column; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+.family-sharing { margin-block: 12px; }
+.family-panel { display: grid; gap: 12px; padding: 16px; margin-block: 10px; }
+.family-panel > .button { justify-self: start; }
+.family-panel form, .family-actions, .family-panel li { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.family-panel label { display: grid; flex: 1 1 12rem; min-width: 0; gap: 4px; }
+.family-panel input { width: 100%; min-height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.family-panel ul { display: grid; gap: 8px; }
+.family-panel li { justify-content: space-between; align-items: center; }
+.family-panel button:disabled { opacity: .5; }
+.paired-devices, .charger-panel { padding: 16px; }
+.paired-devices { display: grid; gap: 10px; }
+.paired-devices h2, .charger-panel h2 { font-weight: 700; }
+.paired-devices > label:first-of-type { display: grid; gap: 5px; width: min(100%, 29rem); }
+.paired-devices input { min-height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.paired-devices > .tag { justify-self: start; }
+.family-panel code { overflow-wrap: anywhere; }
+.telemetry-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.air-status .telemetry-badges > span { font-size: 13px; }
+.tag[data-connection="online"] { color: var(--green); }
+.tag[data-connection="reconnecting"], .tag[data-connection="offline"] { color: var(--amber); background: var(--warning-surface); }
+.charger-panel { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-block: 12px; }
+.charger-panel .button:disabled { opacity: .5; cursor: not-allowed; }
+
+.reconnect-panel > p, .reconnect-panel > button, .reconnect-panel form { margin-top: 12px; }
+.reconnect-panel form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.reconnect-panel label { display: grid; gap: 6px; }
+.reconnect-panel input { min-height: 40px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }

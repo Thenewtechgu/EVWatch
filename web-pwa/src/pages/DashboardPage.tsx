@@ -1,12 +1,17 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { signOut, type User } from "firebase/auth";
 import { Activity, CircleAlert, RefreshCw, Thermometer, Wind } from "lucide-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Reconnect } from "./Reconnect";
+import { FamilySharing, ShareInbox } from "./FamilySharing";
 import { Header } from "../components";
 import { useI18n } from "../i18n/I18nContext";
 import { web } from "../i18n/web";
 import { auth } from "../lib/firebase";
-import { chart, latestSnapshot, listDevices, telemetryConfigured } from "../lib/telemetry";
+import { accessLost, chart, charging, listDevices, setCharging, snapshotReading, telemetryConfigured } from "../lib/telemetry";
+import { keepHistory, keepReading, keepRelay, liveStatus, offlineAfterMs, savedWindow } from "../lib/liveTelemetry";
+import { forgetDevice, restoreTelemetry, saveDevices, savedDevices, savedSelection, saveSelection, saveTelemetry } from "../lib/offlineCache";
+import { watchDashboard } from "../lib/watchDashboard";
 import type { Device, Range, Reading } from "../types";
 
 const ranges: Range[] = ["hour", "day", "week", "two_weeks"];
@@ -17,71 +22,11 @@ const metrics = [
   { field: "tvocs", label: "voc", unit: "ppb", icon: Wind },
 ] as const;
 
-const livePollMs = 5_000;
-const offlineAfterMs = 30_000;
-
-function getAirStatus({ mq135, tvocs }: Reading): number | null {
-  // Match the Android gas sensor thresholds.
-  if ((mq135 !== null && mq135 > 1000) || (tvocs !== null && tvocs > 3000)) return 3;
-  if ((mq135 !== null && mq135 >= 750) || (tvocs !== null && tvocs > 1500)) return 2;
-  return mq135 !== null && tvocs !== null ? 1 : null;
-}
-
-function useSeries(user: User, device: string, range: Range, refresh: number, includeSnapshot = false) {
-  const [state, setState] = useState<{ points?: Reading[]; latest?: Reading; air?: { timestamp: number; status: number }; error: boolean }>({ error: false });
-
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    function receiveReading(reading: Reading | null | undefined) {
-      if (!active || !includeSnapshot || !reading) return;
-      const status = getAirStatus(reading);
-      setState((previous) => ({
-        ...previous,
-        latest: !previous.latest || reading.ts_epoch >= previous.latest.ts_epoch ? reading : previous.latest,
-        air: status !== null && (!previous.air || reading.ts_epoch >= previous.air.timestamp)
-          ? { timestamp: reading.ts_epoch, status }
-          : previous.air,
-      }));
-    }
-
-    async function update() {
-      try {
-        const history = chart(user, device, range, controller.signal).then(
-          (points) => {
-            if (active) setState((previous) => ({ ...previous, points, error: false }));
-            receiveReading(points.at(-1));
-          },
-          () => {
-            if (active) setState((previous) => ({ ...previous, error: true }));
-          },
-        );
-        const snapshot = includeSnapshot
-          ? latestSnapshot(user, device, controller.signal).then(receiveReading)
-          : undefined;
-        await Promise.allSettled([history, snapshot]);
-      } finally {
-        if (active) timer = setTimeout(update, includeSnapshot ? livePollMs : 30_000);
-      }
-    }
-    void update();
-    return () => {
-      active = false;
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [user, device, range, refresh, includeSnapshot]);
-  return state;
-}
-
-type Controls = ReturnType<typeof useSeries>;
-
 const chartMetrics = metrics.filter((metric) => metric.field !== "r_temp");
 type Metric = (typeof chartMetrics)[number]["field"];
-type HistoryControls = { range: Range; setRange: (range: Range) => void; metric: Metric; setMetric: (metric: Metric) => void; offline: boolean };
+type HistoryControls = { range: Range; setRange: (range: Range) => void; metric: Metric; setMetric: (metric: Metric) => void; points?: Reading[]; stale: boolean };
 
-function History({ series, range, setRange, metric, setMetric, offline }: HistoryControls & { series: Controls }) {
+function History({ points, range, setRange, metric, setMetric, stale }: HistoryControls) {
   const { lang } = useI18n();
   const c = web[lang];
   const selected = metrics.find((m) => m.field === metric) ?? metrics[0];
@@ -89,7 +34,8 @@ function History({ series, range, setRange, metric, setMetric, offline }: Histor
     ? { hour: "2-digit", minute: "2-digit", ...(range === "hour" && { second: "2-digit" }) }
     : { month: "short", day: "numeric" });
   const timeLabel = (value: number) => date.format(value * 1000);
-  const hasPoints = series.points?.some((point) => point[metric] != null || (metric === "temp" && point.r_temp != null));
+  const hasPoints = Boolean(points?.length);
+  const windowDate = new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" });
 
   return (
     <section className="panel history">
@@ -104,101 +50,227 @@ function History({ series, range, setRange, metric, setMetric, offline }: Histor
         </div>
       </div>
       <div className="range">{ranges.map((r) => <button key={r} onClick={() => setRange(r)} aria-pressed={range === r}>{c[r]}</button>)}</div>
-      {series.error && range !== "hour" && <p role="alert" className="error">{c.requestError}</p>}
+      {stale && points?.length ? <p className="reading-meta">
+        {c.savedWindow} · {windowDate.format(points[0].ts_epoch * 1000)} – {windowDate.format(points.at(-1)!.ts_epoch * 1000)}
+      </p> : null}
       {hasPoints ? (
         <div className="chart" role="group" aria-label={metric === "temp" ? c.temperature : c[selected.label]}>
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={series.points} margin={{ top: 15, right: 14, bottom: 6, left: 0 }}>
+            <LineChart data={points} margin={{ top: 15, right: 14, bottom: 6, left: 0 }}>
               <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
               <XAxis dataKey="ts_epoch" type="number" domain={["dataMin", "dataMax"]} tickFormatter={timeLabel} tick={{ fill: "var(--muted)", fontSize: 13 }} minTickGap={26} />
               <YAxis width={57} tick={{ fill: "var(--muted)", fontSize: 13 }} domain={["auto", "auto"]} />
               <Tooltip labelFormatter={(value) => timeLabel(Number(value))} contentStyle={{ background: "var(--surface)", borderColor: "var(--line)", borderRadius: 8 }} formatter={(value: number) => [new Intl.NumberFormat(lang, { maximumFractionDigits: 2 }).format(value) + (selected.unit ? " " + selected.unit : "")]} />
               <Legend />
-              <Line type="monotone" name={c[selected.label]} dataKey={selected.field} stroke="var(--chart-primary)" strokeWidth={3.5} dot={series.points!.length < 3} isAnimationActive={false} />
-              {metric === "temp" && <Line type="monotone" name={c.ambient} dataKey="r_temp" stroke="var(--chart-secondary)" strokeWidth={3} strokeDasharray="7 4" dot={series.points!.length < 3} isAnimationActive={false} />}
+              <Line type="monotone" name={c[selected.label]} dataKey={selected.field} stroke="var(--chart-primary)" strokeWidth={3.5} dot={points!.length < 3} isAnimationActive={false} />
+              {metric === "temp" && <Line type="monotone" name={c.ambient} dataKey="r_temp" stroke="var(--chart-secondary)" strokeWidth={3} strokeDasharray="7 4" dot={points!.length < 3} isAnimationActive={false} />}
             </LineChart>
           </ResponsiveContainer>
         </div>
-      ) : (!series.error || range === "hour") && <p className="empty" role="status">{
-        range === "hour" && !offline ? c.waitingForReadings : series.points || offline ? c.noReadings : c.loading
-      }</p>}
+      ) : <p className="empty" role="status">{c.noReadings}</p>}
     </section>
   );
 }
 
-function DeviceTelemetry({ user, device, refresh }: { user: User; device: string; refresh: number }) {
+function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnect }: {
+  user: User; device: Device; refresh: number; verified: boolean; onDenied: (id: string) => void; onReconnect: () => void;
+}) {
   const { lang } = useI18n();
   const c = web[lang];
   const [range, setRange] = useState<Range>("hour");
   const [metric, setMetric] = useState<Metric>("temp");
-  const recent = useSeries(user, device, "hour", refresh, true);
-  const latest = recent.latest;
+  const [state, setState] = useState(() => restoreTelemetry(user.uid, device.device_id));
+  const [reconnect, setReconnect] = useState(false);
   const [openedAt] = useState(Date.now);
   const [now, setNow] = useState(Date.now);
+  const [commandPending, setCommandPending] = useState(false);
+  const [commandFailed, setCommandFailed] = useState(false);
+  const command = useRef<AbortController | null>(null);
+  const commandRevision = useRef(0);
+  const deviceId = device.device_id;
+  const canControl = verified && device.can_control_charger === true;
+  const canReconnect = device.is_owner === true;
+
+  useEffect(() => { saveTelemetry(user.uid, deviceId, state); }, [user.uid, deviceId, state.gauges, state.sampledAt, state.air, state.history, state.sampleSource, state.timestampSource, state.unavailable]);
+
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const offline = now - (latest ? latest.ts_epoch * 1000 : openedAt) >= offlineAfterMs;
-  const historyControls = { range, setRange, metric, setMetric, offline };
-  const status = recent.air?.status;
+  useEffect(() => () => command.current?.abort(), [canControl]);
+
+  useEffect(() => watchDashboard(async (signal) => {
+    try {
+      const revision = commandRevision.current;
+      const result = await charging(user, deviceId, signal);
+      if (signal.aborted || command.current || revision !== commandRevision.current) return 30_000;
+      setState((previous) => keepRelay(keepReading(previous, snapshotReading(result)), result, Date.now()));
+      return canControl && result.session ? 5_000 : 30_000;
+    } catch (error) {
+      if (!signal.aborted) {
+        if (accessLost(error)) onDenied(deviceId);
+        else setState((previous) => ({ ...previous, relayFailed: true }));
+      }
+      return 30_000;
+    }
+  }), [user, deviceId, refresh, canControl, onDenied]);
+
+  useEffect(() => watchDashboard(async (signal) => {
+    try {
+      const points = await chart(user, deviceId, range, signal);
+      if (signal.aborted) return 30_000;
+      setState((previous) => keepHistory(range === "hour" ? keepReading(previous, points.at(-1)) : previous, range, points));
+    } catch (error) {
+      if (!signal.aborted) {
+        if (accessLost(error)) onDenied(deviceId);
+        else setState((previous) => ({ ...previous, historyFailed: true }));
+      }
+    }
+    return 30_000;
+  }), [user, deviceId, range, refresh, onDenied]);
+
+  const hasHistory = Object.values(state.history).some((points) => points?.length);
+  const checkedRange = state.historyCurrent[range] === false;
+  useEffect(() => {
+    if (hasHistory || !checkedRange || range === "two_weeks") return;
+    const controller = new AbortController();
+    chart(user, deviceId, "two_weeks", controller.signal).then((points) => {
+      if (!controller.signal.aborted) setState((previous) => keepHistory(previous, "two_weeks", points));
+    }).catch((error) => {
+      if (!controller.signal.aborted && accessLost(error)) onDenied(deviceId);
+    });
+    return () => controller.abort();
+  }, [user, deviceId, hasHistory, checkedRange, range, refresh, onDenied]);
+
+  const live = liveStatus(state, now, openedAt, canControl);
+  const status = state.air?.status;
   const statusLabel = status === 1 ? c.normal : status === 2 ? c.warning : status === 3 ? c.danger : c.unknown;
+  const displayedHistory = savedWindow(state, range, metric);
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 2 });
   const date = new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "medium" });
 
+  async function changeCharging(enabled: boolean) {
+    const current = liveStatus(state, Date.now(), openedAt, canControl);
+    if (!canControl || command.current || (enabled && (!current.canStart || reconnect))) return;
+    const controller = new AbortController();
+    command.current = controller;
+    commandRevision.current += 1;
+    setCommandPending(true);
+    setCommandFailed(false);
+    try {
+      const result = await setCharging(user, deviceId, enabled, enabled ? current.session : null, controller.signal);
+      if (controller.signal.aborted) return;
+      setState((previous) => keepRelay(keepReading(previous, snapshotReading(result)), result, Date.now()));
+    } catch {
+      if (!controller.signal.aborted) {
+        setCommandFailed(true);
+        setState((previous) => ({ ...previous, relayFailed: true }));
+      }
+    } finally {
+      if (command.current === controller) command.current = null;
+      commandRevision.current += 1;
+      setCommandPending(false);
+    }
+  }
+
+  const showSaved = state.saved || !live.freshTelemetry;
   return (
     <>
       <section className="panel air-status">
         <div>
           <h2><Wind size={20} aria-hidden="true" />{c.airStatus}</h2>
-          <p className="reading-meta">{latest ? c.updated + " · " + date.format(latest.ts_epoch * 1000) : offline ? c.noDeviceReading : c.waitingForReadings}</p>
+          <p className="reading-meta">{state.sampledAt !== undefined ? (state.timestampSource === "server" ? c.receivedAt : c.updated) + " · " + date.format(state.sampledAt) : c.waitingForReadings}</p>
         </div>
-        <strong className="tag" data-status={status} role="status">
-          {status ? statusLabel : offline ? c.unknown : c.waitingForStatus}
-        </strong>
+        <div className="telemetry-badges">
+          {state.sampleSource === "ble" && <span className="tag">{c.viaPhoneBluetooth}</span>}
+          <span className="tag" role="status" data-connection={live.connection}>{c[live.connection]}</span>
+          <strong className="tag" data-status={status} role="status">{status ? statusLabel : c.waitingForStatus}</strong>
+          {state.sampledAt !== undefined && (showSaved || !live.freshTelemetry) && <span className="tag">{c.staleReadings}</span>}
+        </div>
       </section>
-      {offline && <p className="connection-warning" role="alert"><CircleAlert size={20} aria-hidden="true" />{c.connectionLost}</p>}
-
+      {live.connection === "offline" && <p className="connection-warning" role="status"><CircleAlert size={20} aria-hidden="true" />{c.deviceOffline}</p>}
+      {canReconnect && live.connection !== "online" && !reconnect &&
+        <button type="button" className="button secondary" onClick={() => setReconnect(true)}>{c.reconnect}</button>}
+      {canReconnect && reconnect && <Reconnect user={user} device={device}
+        onClose={() => setReconnect(false)}
+        onJoined={() => {
+          setState((previous) => ({ ...previous, relay: undefined, relayFailed: true }));
+          setReconnect(false);
+          onReconnect();
+        }} />}
       <div className="metric-grid">
         {metrics.map(({ field, label, unit, icon: Icon }) => {
-          const value = latest?.[field];
+          const gauge = state.unavailable?.includes(field) ? undefined : state.gauges[field];
           return <article className="panel metric" key={field}><Icon size={20} /><h2>{c[label]}</h2>
-            <strong>{value == null ? "—" : number.format(value)} {value != null && <small>{unit}</small>}</strong>
+            <strong>{gauge ? number.format(gauge.value) : c.unavailable} {gauge && <small>{unit}</small>}</strong>
+            {gauge && (showSaved || now - gauge.sampledAt >= offlineAfterMs) && <small title={date.format(gauge.sampledAt)}>{c.staleReadings}</small>}
           </article>;
         })}
       </div>
-      {range === "hour"
-        ? <History series={recent} {...historyControls} />
-        : <RangeHistory key={range} user={user} device={device} refresh={refresh} {...historyControls} />}
+      <section className="panel charger-panel">
+        <div>
+          <h2>{c.charger}</h2>
+          <p role="status">{live.feedback === null ? c.chargerUnknown : live.feedback ? c.chargerOn : c.chargerOff}</p>
+          {live.relayFault && <p className="error" role="status">{c.relayFault}</p>}
+          {commandFailed && <p className="error" role="alert">{c.chargerCommandFailed}</p>}
+        </div>
+        {canControl && <div className="actions">
+          <button className="button primary" type="button" disabled={!live.canStart || commandPending || reconnect} onClick={() => void changeCharging(true)}>{c.turnOn}</button>
+          <button className="button secondary" type="button" disabled={commandPending} onClick={() => void changeCharging(false)}>{c.turnOff}</button>
+        </div>}
+      </section>
+      <History range={range} setRange={setRange} metric={metric} setMetric={setMetric} points={displayedHistory.points}
+        stale={showSaved || state.historyFailed || displayedHistory.saved} />
     </>
   );
-}
-
-function RangeHistory({ user, device, refresh, ...controls }: HistoryControls & { user: User; device: string; refresh: number }) {
-  const series = useSeries(user, device, controls.range, refresh);
-  return <History series={series} {...controls} />;
 }
 
 export function DashboardPage({ user }: { user: User }) {
   const { lang } = useI18n();
   const c = web[lang];
-  const [devices, setDevices] = useState<Device[]>();
-  const [device, setDevice] = useState("");
+  const [devices, setDevices] = useState<Device[] | undefined>(() => savedDevices(user.uid));
+  const [device, setDevice] = useState(() => {
+    const selectedId = savedSelection(user.uid);
+    return devices?.find((item) => item.device_id === selectedId)?.device_id ?? devices?.[0]?.device_id ?? "";
+  });
+  useEffect(() => { if (device) saveSelection(user.uid, device); }, [user.uid, device]);
+  const [verified, setVerified] = useState(false);
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [signOutFailed, setSignOutFailed] = useState(false);
+  const onDenied = useCallback((id: string) => {
+    forgetDevice(user.uid, id);
+    saveDevices(user.uid, (savedDevices(user.uid) ?? []).filter((entry) => entry.device_id !== id));
+    setDevices((entries) => entries?.filter((entry) => entry.device_id !== id));
+    setDevice((current) => current === id ? "" : current);
+    setRefresh((value) => value + 1);
+  }, [user.uid]);
+  const selected = devices?.find((entry) => entry.device_id === device);
   useEffect(() => {
     if (!telemetryConfigured) return;
-    const controller = new AbortController();
-    listDevices(user, controller.signal).then((list) => {
-      if (controller.signal.aborted) return;
-      setDevices(list);
-      setFailed(false);
-      setDevice((current) => list.some((entry) => entry.device_id === current) ? current : list[0]?.device_id ?? "");
-    }).catch(() => {
-      if (!controller.signal.aborted) setFailed(true);
+    return watchDashboard(async (signal) => {
+      try {
+        const list = await listDevices(user, signal);
+        if (!signal.aborted) {
+          saveDevices(user.uid, list);
+          setDevices(list);
+          setFailed(false);
+          setVerified(true);
+          setDevice((current) => list.some((entry) => entry.device_id === current) ? current : list[0]?.device_id ?? "");
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          if (accessLost(error)) {
+            saveDevices(user.uid, []);
+            setDevice("");
+            setDevices([]);
+          }
+          setVerified(false);
+          setFailed(true);
+        }
+      }
+      return 30_000;
     });
-    return () => controller.abort();
   }, [user, refresh]);
 
   return (
@@ -216,15 +288,24 @@ export function DashboardPage({ user }: { user: User }) {
         </div>
         {signOutFailed && <p className="error" role="alert">{lang === "vi" ? "Không thể đăng xuất. Hãy thử lại." : "Couldn’t sign out. Try again."}</p>}
         {failed && <p className="error" role="alert">{c.requestError}</p>}
-        {!telemetryConfigured ? <div className="panel empty" role="status">{c.config}</div>
-          : !devices ? !failed && <div className="panel empty" role="status">{c.loading}</div>
-          : !devices.length ? <div className="panel empty"><Activity size={30} /><h2>{c.noDevices}</h2><p>{c.phoneDetail}</p></div>
-          : <label className="device"><span>{c.device}</span>
-            <select value={device} onChange={(event) => setDevice(event.target.value)}>
-              {devices.map((entry) => <option key={entry.device_id} value={entry.device_id}>{entry.name || entry.device_id}</option>)}
-            </select>
-          </label>}
-        {device && <DeviceTelemetry key={device} user={user} device={device} refresh={refresh} />}
+        {telemetryConfigured && <ShareInbox user={user} onAccepted={() => setRefresh((value) => value + 1)} />}
+        <section className="panel paired-devices">
+          <h2>{c.pairedDevices}</h2>
+          <label>{c.accountId}<input readOnly value={user.uid} onFocus={(event) => event.target.select()} /></label>
+          {!telemetryConfigured ? <p role="status">{c.config}</p>
+            : !devices ? !failed && <p role="status">{c.loading}</p>
+            : !devices.length ? <div className="empty"><Activity size={30} /><h3>{c.noDevices}</h3><p>{c.phoneDetail}</p></div>
+            : <label className="device"><span>{c.device}</span>
+              <select value={device} onChange={(event) => setDevice(event.target.value)}>
+                {devices.map((entry) => <option key={entry.device_id} value={entry.device_id}>
+                  {entry.name || entry.device_id}{entry.is_owner === false ? " · " + c.sharedDevice : ""}
+                </option>)}
+              </select>
+            </label>}
+          {selected?.is_owner === false && <span className="tag">{c.sharedDevice}</span>}
+          {selected?.is_owner === true && <FamilySharing key={selected.device_id} user={user} deviceId={selected.device_id} onDenied={onDenied} />}
+        </section>
+        {selected && <DeviceTelemetry key={selected.device_id} user={user} device={selected} refresh={refresh} verified={verified} onDenied={onDenied} onReconnect={() => setRefresh((value) => value + 1)} />}
       </main>
     </>
   );
