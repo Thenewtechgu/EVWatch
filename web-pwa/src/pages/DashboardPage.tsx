@@ -210,7 +210,9 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
       <section className="panel charger-panel">
         <div>
           <h2>{c.charger}</h2>
-          <p role="status">{live.feedback === null ? c.chargerUnknown : live.feedback ? c.chargerOn : c.chargerOff}</p>
+          <p role="status">{live.feedback === null ? c.chargerUnknown
+            : live.feedback ? (live.contactVerified ? c.chargerOn : c.chargerOnUnverified)
+            : (live.contactVerified ? c.chargerOff : c.chargerOffUnverified)}</p>
           {live.relayFault && <p className="error" role="status">{c.relayFault}</p>}
           {commandFailed && <p className="error" role="alert">{c.chargerCommandFailed}</p>}
         </div>

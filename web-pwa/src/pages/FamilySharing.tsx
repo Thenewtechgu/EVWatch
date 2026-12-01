@@ -9,9 +9,9 @@ import {
 const copy = {
   en: {
     title: "Share device", contact: "Email or phone number", search: "Find account",
-    hint: "Use a verified email or a phone number with its country code, such as +84.",
-    noMatch: "No matching account. Ask them to sign in to EVWatch with a verified email or phone number.",
-    invalidContact: "Enter a valid email or an international phone number.", limited: "Too many searches. Try again later.",
+    hint: "Use their verified email or phone number, such as 0912 345 678 or +84 912 345 678.",
+    noMatch: "No matching account. Ask them to sign in to EVWatch once with this verified email or phone number.",
+    invalidContact: "Enter a valid email or phone number.", limited: "Too many searches. Try again later.",
     account: "EVWatch account", confirm: "Confirm and send request", sent: "Request sent. Access starts when they accept.",
     view: "View readings only", control: "Allow charger control", permission: "Permission",
     revoke: "Revoke access", cancel: "Cancel request", awaiting: "Waiting for acceptance",
@@ -20,9 +20,9 @@ const copy = {
   },
   vi: {
     title: "Chia sẻ thiết bị", contact: "Email hoặc số điện thoại", search: "Tìm tài khoản",
-    hint: "Dùng email đã xác minh hoặc số điện thoại có mã quốc gia, ví dụ +84.",
-    noMatch: "Không tìm thấy tài khoản. Hãy nhờ người nhận đăng nhập EVWatch bằng email hoặc số điện thoại đã xác minh.",
-    invalidContact: "Nhập email hợp lệ hoặc số điện thoại có mã quốc gia.", limited: "Bạn đã tìm quá nhiều lần. Hãy thử lại sau.",
+    hint: "Dùng email đã xác minh hoặc số điện thoại của họ, ví dụ 0912 345 678 hoặc +84 912 345 678.",
+    noMatch: "Không tìm thấy tài khoản. Nhờ người nhận đăng nhập EVWatch một lần bằng email đã xác minh hoặc số điện thoại này.",
+    invalidContact: "Nhập email hoặc số điện thoại hợp lệ.", limited: "Bạn đã tìm quá nhiều lần. Hãy thử lại sau.",
     account: "Tài khoản EVWatch", confirm: "Xác nhận và gửi yêu cầu", sent: "Đã gửi yêu cầu. Quyền truy cập có hiệu lực khi người nhận đồng ý.",
     view: "Chỉ xem dữ liệu", control: "Cho phép điều khiển bộ sạc", permission: "Quyền truy cập",
     revoke: "Thu hồi quyền", cancel: "Hủy yêu cầu", awaiting: "Đang chờ chấp nhận",

@@ -1,6 +1,7 @@
 import { useState, FormEvent } from "react";
 import {
   createUserWithEmailAndPassword,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -67,7 +68,11 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
     try {
       const authEmail = resolveAuthEmail(identifier);
       if (isSignUp) {
-        await createUserWithEmailAndPassword(auth, authEmail, password);
+        const created = await createUserWithEmailAndPassword(auth, authEmail, password);
+        // A verified email lets other owners find this account when sharing a device.
+        if (!authEmail.endsWith("@users.batterysafe.app")) {
+          await sendEmailVerification(created.user).catch(() => undefined);
+        }
       } else {
         await signInWithEmailAndPassword(auth, authEmail, password);
       }

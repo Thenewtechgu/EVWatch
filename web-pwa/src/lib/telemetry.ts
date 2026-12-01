@@ -60,6 +60,8 @@ export type Charging = {
   reportedOn: boolean | null;
   commandedOn?: boolean | null;
   relayFault?: boolean | null;
+  /** false: no contact feedback wiring; the reported state is the board's command. */
+  contactVerified?: boolean | null;
   relayReportedAt?: string | null;
   ready: boolean;
   requestedOn: boolean;

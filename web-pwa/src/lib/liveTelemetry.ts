@@ -94,6 +94,7 @@ export function liveStatus(state: LiveTelemetry, now: number, openedAt: number, 
     : (freshDirect || relay?.session) && !(state.relayFailed && state.historyFailed) ? "online" : "reconnecting";
   return {
     connection, freshTelemetry, feedback, relayFault: relay?.relayFault === true,
+    contactVerified: relay?.contactVerified !== false,
     canStart: canControl && Boolean(relay?.ready === true && relay.session && relay.relayFault === false &&
       feedback === false && relay.commandedOn === false && relay.requestedOn === false),
     session: relay?.session ?? null,
