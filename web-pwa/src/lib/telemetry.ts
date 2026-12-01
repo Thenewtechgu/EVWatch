@@ -62,6 +62,12 @@ export type Charging = {
   relayFault?: boolean | null;
   /** false: no contact feedback wiring; the reported state is the board's command. */
   contactVerified?: boolean | null;
+  /** local: the board runs the relay from its sensors and applies saved On/Off commands. */
+  control?: "local" | "server";
+  /** The latest On/Off hasn't reached the board yet. */
+  pending?: boolean;
+  /** Red cutoff latched on the board. */
+  cutoff?: boolean | null;
   relayReportedAt?: string | null;
   ready: boolean;
   requestedOn: boolean;

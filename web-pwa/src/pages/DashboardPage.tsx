@@ -214,6 +214,8 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
             : live.feedback ? (live.contactVerified ? c.chargerOn : c.chargerOnUnverified)
             : (live.contactVerified ? c.chargerOff : c.chargerOffUnverified)}</p>
           {live.relayFault && <p className="error" role="status">{c.relayFault}</p>}
+          {live.cutoff && <p className="error" role="status">{c.chargerCutoff}</p>}
+          {live.queued && <p role="status">{c.chargerQueued}</p>}
           {commandFailed && <p className="error" role="alert">{c.chargerCommandFailed}</p>}
         </div>
         {canControl && <div className="actions">

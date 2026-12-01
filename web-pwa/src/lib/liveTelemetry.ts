@@ -95,8 +95,13 @@ export function liveStatus(state: LiveTelemetry, now: number, openedAt: number, 
   return {
     connection, freshTelemetry, feedback, relayFault: relay?.relayFault === true,
     contactVerified: relay?.contactVerified !== false,
-    canStart: canControl && Boolean(relay?.ready === true && relay.session && relay.relayFault === false &&
-      feedback === false && relay.commandedOn === false && relay.requestedOn === false),
+    // Local control: On is a saved command, so it can be sent while the board is offline.
+    canStart: canControl && (current?.control === "local"
+      ? current.relayFault !== true && feedback !== true
+      : Boolean(relay?.ready === true && relay.session && relay.relayFault === false &&
+        feedback === false && relay.commandedOn === false && relay.requestedOn === false)),
+    queued: current?.control === "local" && current.pending === true,
+    cutoff: current?.control === "local" && current.cutoff === true,
     session: relay?.session ?? null,
   };
 }
