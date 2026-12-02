@@ -49,7 +49,7 @@ export async function listDevices(user: User, signal: AbortSignal) {
 }
 
 export async function chart(user: User, deviceId: string, range: Range, signal: AbortSignal) {
-  const payload = await request<{ points: Reading[] }>(user, "chart", { deviceId, range }, signal);
+  const payload = await request<{ points: Reading[] }>(user, "chart", { deviceId, range, partial: "true" }, signal);
   return payload.points.sort((a, b) => a.ts_epoch - b.ts_epoch);
 }
 

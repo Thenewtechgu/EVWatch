@@ -79,7 +79,7 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
   const { lang } = useI18n();
   const c = web[lang];
   const [range, setRange] = useState<Range>("hour");
-  const [metric, setMetric] = useState<Metric>("temp");
+  const [selectedMetric, setMetric] = useState<Metric>();
   const [state, setState] = useState(() => restoreTelemetry(user.uid, device.device_id));
   const [reconnect, setReconnect] = useState(false);
   const [openedAt] = useState(Date.now);
@@ -146,6 +146,9 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
   const live = liveStatus(state, now, openedAt, canControl);
   const status = state.air?.status;
   const statusLabel = status === 1 ? c.normal : status === 2 ? c.warning : status === 3 ? c.danger : c.unknown;
+  const temperaturesUnavailable = state.unavailable?.includes("temp") && state.unavailable.includes("r_temp");
+  const metric = selectedMetric ?? (temperaturesUnavailable
+    ? (state.unavailable?.includes("mq135") ? "tvocs" : "mq135") : "temp");
   const displayedHistory = savedWindow(state, range, metric);
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 2 });
   const date = new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "medium" });
