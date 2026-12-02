@@ -187,6 +187,8 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
             : live.feedback ? c.chargerOn : c.chargerOff}</p>
           {live.relayFault && <p className="error" role="status">{c.relayFault}</p>}
           {live.cutoff && <p className="error" role="status">{c.chargerCutoff}</p>}
+          {live.session && !live.cutoff && !live.relayFault && live.feedback === false &&
+            state.relay?.response.ready === false && <p role="status">{c.chargerBlocked}</p>}
           {live.queued && <p role="status">{c.chargerQueued}</p>}
           {state.relay?.response.selfTest && <p role="status" className={state.relay.response.selfTest === "pass" ? undefined : "error"}>
             {state.relay.response.selfTest === "pass" ? c.selfTestPassed

@@ -8,7 +8,7 @@ import {
 
 const copy = {
   en: {
-    title: "Share device", contact: "Email or phone number", search: "Find account",
+    title: "Manage device access", contact: "Email or phone number", search: "Find account",
     hint: "Use their verified email or phone number, such as 0912 345 678 or +84 912 345 678.",
     noMatch: "No matching account. Ask them to sign in to EVWatch once with this verified email or phone number.",
     invalidContact: "Enter a valid email or phone number.", limited: "Too many searches. Try again later.",
@@ -17,10 +17,10 @@ const copy = {
     revoke: "Revoke access", cancel: "Cancel request", awaiting: "Waiting for acceptance",
     failed: "Couldn’t update sharing. Try again.", requests: "Incoming share requests",
     accept: "Accept", decline: "Decline", unavailable: "This request has expired or was changed.",
-    sharedWith: "Shared with",
+    sharedWith: "Shared users", noShares: "No shared users.",
   },
   vi: {
-    title: "Chia sẻ thiết bị", contact: "Email hoặc số điện thoại", search: "Tìm tài khoản",
+    title: "Quản lý quyền truy cập thiết bị", contact: "Email hoặc số điện thoại", search: "Tìm tài khoản",
     hint: "Dùng email đã xác minh hoặc số điện thoại của họ, ví dụ 0912 345 678 hoặc +84 912 345 678.",
     noMatch: "Không tìm thấy tài khoản. Nhờ người nhận đăng nhập EVWatch một lần bằng email đã xác minh hoặc số điện thoại này.",
     invalidContact: "Nhập email hoặc số điện thoại hợp lệ.", limited: "Bạn đã tìm quá nhiều lần. Hãy thử lại sau.",
@@ -29,7 +29,7 @@ const copy = {
     revoke: "Thu hồi quyền", cancel: "Hủy yêu cầu", awaiting: "Đang chờ chấp nhận",
     failed: "Không thể cập nhật quyền chia sẻ. Hãy thử lại.", requests: "Yêu cầu chia sẻ đến",
     accept: "Chấp nhận", decline: "Từ chối", unavailable: "Yêu cầu đã hết hạn hoặc đã thay đổi.",
-    sharedWith: "Đang chia sẻ với",
+    sharedWith: "Người dùng được chia sẻ", noShares: "Chưa chia sẻ với ai.",
   },
 };
 
@@ -143,7 +143,8 @@ export function FamilySharing({ user, deviceId, onDenied }: {
             })}>{c.cancel}</button>
           </li>
         ))}</ul>}
-        {shares.length > 0 && <h3>{c.sharedWith}</h3>}
+        <h3>{c.sharedWith}</h3>
+        {!busy && !message && shares.length === 0 && <p>{c.noShares}</p>}
         {shares.length > 0 && <ul>{shares.map((share) => (
           <li key={share.recipient_uid}>
             <strong>{share.recipient_name || c.account}</strong>
