@@ -24,3 +24,10 @@ debug.keystore
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Local Wi-Fi maintenance password
+/include/EvWatchMaintenanceSecret.h
+
+# Generated local Python bytecode
+__pycache__/
+/supabase/.temp/

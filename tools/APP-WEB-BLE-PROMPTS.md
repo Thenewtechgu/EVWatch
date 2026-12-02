@@ -1,0 +1,21 @@
+# Android Studio prompt
+
+Update EVWatch Android for **Add Wi-Fi** and **Bluetooth sensor forwarding**. Keep Firebase sign-in, existing first-time registration, and the stable device ID read from BLE Device Name. Use the existing EVWatch Supabase project and API client. Include the signed-in owner's Firebase ID token in `X-Firebase-Token` for each new app-api call.
+
+## Add Wi-Fi
+
+Add an action on a paired device. Discover service `4fafc201-1fb5-459e-8fcc-c5c9c331914b`. Connect to the matching device and verify its full Device Name against the account's device ID. Use the existing Wi-Fi scan flow. Read Wi-Fi profiles from `beb5483e-36e1-4688-b7f5-ea07361b26ac`, which returns UTF-8 JSON `{"challenge":"…","ssids":["Home"]}`. The ESP32 holds four profiles. Show the saved SSIDs and allow updating an existing SSID when full. Explain how to open setup with a short BOOT press when the board is no longer discoverable. When no saved network connects, the board opens Bluetooth setup itself.
+
+Immediately before adding a network, read a fresh challenge and POST `{"deviceId":"…","challenge":"…","ssid":"…"}` to `/functions/v1/app-api?action=wifi-add-ticket`. Use the returned `ticket` to write `{"ssid":"…","password":"…","ticket":"…"}` to the existing credentials characteristic `beb5483e-36e1-4688-b7f5-ea07361b26a9`. Keep the password local to the GATT write. Reuse the current device registration and key. Request each new ticket against the ESP32's current challenge. Subscribe to status `beb5483e-36e1-4688-b7f5-ea07361b26aa` before writing. Handle `connecting`, `connected`, and `failed`. Read the status back if a notification is missed. Treat Connected as IP assignment and a saved profile. Keep that success distinct from Supabase reachability. Refresh the saved SSIDs after success.
+
+## Bluetooth sensor forwarding
+
+For a paired device, add a **Forward readings via Bluetooth** action. While enabled and in range, connect to that device, negotiate ATT MTU 517 where supported, and subscribe through the CCCD of `beb5483e-36e1-4688-b7f5-ea07361b26ad`. Read the characteristic if a notification is missing or truncated and use GATT long reads if needed. Each sample is a UTF-8 JSON envelope `{"payload":"…","mac":"…"}`. Ignore the initial empty object and verify the deviceId inside the payload matches the selected device. Forward the original payload string byte-for-byte, with its MAC, to `POST /functions/v1/app-api?action=ble-telemetry`. Use the phone's working Internet connection, including mobile data. Preserve the exact payload string when encoding the enclosing HTTP JSON. Exclude credentials, tickets, tokens and raw envelopes from logs.
+
+Keep bounded forwarding state per device. Allow up to one in-flight POST, coalesce queued samples to the newest, and back off after network or server errors. Treat `200 {"ok":true,"stored":false}` as an acknowledged duplicate or superseded sample. Discard stale pending readings when the phone is offline and resume with the newest reading. Handle Bluetooth permission changes and disconnects. Show Bluetooth forwarding and server upload status separately from direct ESP32 connectivity and charging readiness. Keep relay controls on the existing charging API. Add tests for both pairing paths, wrong Wi-Fi password, duplicate forwarding, missing sensors, and reconnection.
+
+# Web app prompt
+
+Update the existing EVWatch device detail and readings UI. Use the signed-in owner's device ID and the existing authenticated `GET /functions/v1/app-api?action=charging&deviceId=…` response. Display its `sensorSnapshot` and `sampleEpochSec`, with **Via phone Bluetooth** when `sensorSnapshot.source === "ble"`. Treat an absent source as direct ESP32 telemetry. When `timestampSource === "server"`, label the time as received time. Render missing fields as unavailable. The existing readings history includes complete forwarded samples.
+
+Keep sensor freshness separate from direct heartbeat freshness, charging readiness, and verified relay contact. Forwarded samples must never make an offline ESP32 appear online for charging or change commanded or confirmed relay state. Update the existing refresh path and keep the site's current polling cadence. Test a fresh BLE reading while direct heartbeats are stale, partial sensor data, and a newer direct reading taking over.

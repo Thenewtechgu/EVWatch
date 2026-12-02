@@ -67,6 +67,32 @@ Deno.serve(async (req) => {
     return json(405, { error: "Method not allowed" });
   }
 
+  const url = new URL(req.url);
+  if (url.searchParams.get("action") === "clock") {
+    const id = url.searchParams.get("deviceId") ?? "";
+    const nonce = url.searchParams.get("nonce") ?? "";
+    if (!isValidDeviceId(id) || !/^[0-9a-f]{32}$/.test(nonce)) {
+      return json(400, { error: "Invalid clock challenge." });
+    }
+    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false },
+    });
+    const { data, error } = await supabase.from("device_keys").select("key_hash")
+      .eq("device_id", id).maybeSingle();
+    if (error) return json(503, { error: "Clock unavailable." });
+    const encoder = new TextEncoder();
+    // Return a same-shaped proof for unknown devices to avoid exposing whether an ID is paired.
+    const material = data?.key_hash ?? "0".repeat(64);
+    const key = await crypto.subtle.importKey("raw", encoder.encode(material),
+      { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const seconds = Math.floor(Date.now() / 1000).toString();
+    const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(`${nonce}:${seconds}`));
+    const proof = Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, "0")).join("");
+    return new Response(null, { status: 200, headers: {
+      "X-EVWatch-Time": seconds, "X-EVWatch-Proof": proof, "Cache-Control": "no-store",
+    } });
+  }
+
   const apiKey = req.headers.get("X-API-Key")?.trim() ?? "";
   const deviceId = req.headers.get("X-Device-Id")?.trim() ?? "";
   if (!apiKey || !deviceId || !isValidDeviceId(deviceId)) {
@@ -100,14 +126,65 @@ Deno.serve(async (req) => {
     return json(400, { error: "Invalid JSON body" });
   }
 
-  if (new URL(req.url).searchParams.get("action") === "charging") {
+  const action = url.searchParams.get("action");
+  if (action === "logs") {
+    const text = (body as { text?: unknown } | null)?.text;
+    if (typeof text !== "string" || new TextEncoder().encode(text).length > 4096 || !text.length) {
+      return json(400, { error: "Invalid log batch." });
+    }
+    // Firmware emits only fixed-format operational messages; never retain known secret formats.
+    const clean = text
+      .replace(/(?:bearer +|(?:authorization|password|token|x-api-key|device_key) *[:=] *)\S+/gi, "[redacted]")
+      .replace(/\b[0-9a-f]{64}\b/gi, "[redacted]")
+      .replace(/\b(?:sb_secret_|github_pat_|eyJ)[A-Za-z0-9_.-]+/g, "[redacted]");
+    const { data, error } = await supabase.rpc("evwatch_append_logs", { p_device: deviceId, p_text: clean });
+    if (error) return json(500, { error: "Could not store logs." });
+    return data ? json(200, { ok: true }) : json(429, { error: "Log batch rate limited." });
+  }
+
+  if (action === "firmware") {
+    const report = body as Record<string, unknown> | null;
+    const states = ["idle", "downloading", "failed", "staged", "installed", "rolled_back", "rejected", "pending_validation"];
+    if (!report || !Number.isInteger(report.installed) || !isFiniteInRange(report.installed, 1, 2147483647) ||
+        !Number.isInteger(report.target) || !isFiniteInRange(report.target, 0, 2147483647) ||
+        typeof report.result !== "string" || !states.includes(report.result) ||
+        typeof report.rollback !== "boolean" || typeof report.acceptUpdates !== "boolean" ||
+        typeof report.relayOpen !== "boolean" || typeof report.commandedOn !== "boolean") {
+      return json(400, { error: "Invalid firmware report." });
+    }
+    const { error: statusError } = await supabase.from("evwatch_firmware_status").upsert({
+      device_id: deviceId, installed: report.installed, target: report.target, result: report.result,
+      rollback_enabled: report.rollback, reported_at: new Date().toISOString(),
+    });
+    if (statusError) return json(500, { error: "Could not save firmware status." });
+    if (!report.acceptUpdates || !report.relayOpen || report.commandedOn) return json(200, { update: null });
+    const { data: release, error } = await supabase.from("evwatch_firmware_releases")
+      .select("version,board,image_size,sha256,signature,object_path")
+      .eq("device_id", deviceId).gt("version", Math.max(report.installed, report.target))
+      .order("version", { ascending: false }).limit(1).maybeSingle();
+    if (error) return json(500, { error: "Could not check releases." });
+    if (!release) return json(200, { update: null });
+    const signed = await supabase.storage.from("evwatch-firmware").createSignedUrl(release.object_path, 180);
+    if (signed.error || !signed.data) return json(500, { error: "Could not sign download URL." });
+    return json(200, { update: { version: release.version, board: release.board, size: release.image_size,
+      sha256: release.sha256, signature: release.signature, url: signed.data.signedUrl } });
+  }
+
+  if (action === "charging") {
     if (typeof body !== "object" || body === null || Array.isArray(body)) {
       return json(400, { error: "Expected a charging report." });
     }
     const report = body as Record<string, unknown>;
+    const hasFeedback = report.relayFeedback === true;
+    const hasDiagnostics = typeof report.commandedOn === "boolean" && typeof report.relayFault === "boolean";
+    // relayFeedback "commanded": no contact feedback wiring; the reported contact equals the command.
+    const commandedContact = report.relayFeedback === "commanded" && hasDiagnostics;
+    const validContact = typeof report.on === "boolean" || report.on === null;
     if (typeof report.session !== "string" || !/^[a-f0-9]{32}$/.test(report.session) ||
         typeof report.ready !== "boolean" ||
-        (report.on !== undefined && typeof report.on !== "boolean")) {
+        (hasFeedback && (!validContact || !hasDiagnostics)) ||
+        (commandedContact && report.on !== report.commandedOn) ||
+        (report.on !== undefined && !validContact)) {
       return json(400, { error: "Invalid charging report." });
     }
 
@@ -141,26 +218,70 @@ Deno.serve(async (req) => {
       sensorUpdate = { latest_sensor_snapshot: snapshot };
     }
 
-    const hasRelayState = typeof report.on === "boolean";
-    let update = supabase.from("devices")
+    const selfTestUpdate = typeof report.selfTest === "string" && /^[a-z_,]{1,96}$/.test(report.selfTest)
+      ? { charge_self_test: report.selfTest } : {};
+    if (report.control === "local") {
+      // The board runs the relay from its own sensors; relay the owner's latest On/Off once.
+      if (typeof report.desiredOn !== "boolean" || typeof report.cutoff !== "boolean" ||
+          !Number.isInteger(report.appliedCommand) || (report.appliedCommand as number) < 0) {
+        return json(400, { error: "Invalid charging report." });
+      }
+      const { data: current, error: readError } = await supabase.from("devices")
+        .select("charge_command_id, charge_command_on").eq("device_id", deviceId).maybeSingle();
+      if (readError) return json(500, { error: "Could not update charging report." });
+      if (!current) return json(409, { error: "Device unavailable." });
+      const applied = report.appliedCommand as number;
+      const { data: updated, error } = await supabase.from("devices").update({
+        charge_control: "local",
+        charge_session: report.session,
+        charge_ready: (hasFeedback || commandedContact) && report.ready === true && report.relayFault === false,
+        charge_enabled_session: null,
+        charge_reported_on: hasFeedback || commandedContact ? report.on : null,
+        charge_commanded_on: hasDiagnostics ? report.commandedOn : null,
+        charge_relay_fault: hasDiagnostics ? report.relayFault : null,
+        // false: the shown state is the board's command (no contact feedback wiring).
+        charge_contact_verified: hasFeedback ? typeof report.on === "boolean" : commandedContact ? false : null,
+        charge_desired_on: report.desiredOn,
+        charge_cutoff: report.cutoff,
+        charge_applied_command: applied,
+        ...selfTestUpdate,
+        charge_reported_at: new Date().toISOString(),
+        ...sensorUpdate,
+      }).eq("device_id", deviceId).select("device_id").maybeSingle();
+      if (error) return json(500, { error: "Could not update charging report." });
+      if (!updated) return json(409, { error: "Device unavailable." });
+      const commandId = Number(current.charge_command_id);
+      const command = commandId > applied && typeof current.charge_command_on === "boolean"
+        ? { id: commandId, on: current.charge_command_on } : null;
+      return json(200, { session: report.session, leaseMs: 0, command });
+    }
+
+    // A transitioning energized coil can keep its lease while contact confirmation is pending.
+    const ready = hasFeedback && report.ready === true && report.relayFault === false &&
+      (report.on === false || report.commandedOn === true);
+    const { data: command, error } = await supabase.from("devices")
       .update({
         charge_session: report.session,
-        charge_ready: report.ready,
+        charge_control: "server",
+        charge_ready: ready,
+        charge_cutoff: report.cutoff === true,
+        ...(!ready ? { charge_enabled_session: null, charge_lease_requested_by: null } : {}),
+        ...selfTestUpdate,
+        charge_reported_on: hasFeedback ? report.on : null,
+        charge_commanded_on: hasDiagnostics ? report.commandedOn : null,
+        charge_relay_fault: hasDiagnostics ? report.relayFault : null,
+        charge_contact_verified: hasFeedback && typeof report.on === "boolean",
         charge_reported_at: new Date().toISOString(),
-        ...(hasRelayState ? { charge_reported_on: report.on } : {}),
         ...sensorUpdate,
       })
-      .eq("device_id", deviceId);
-    if (!hasRelayState) {
-      // An omitted state is valid only after this session has reported its initial state.
-      update = update.eq("charge_session", report.session).not("charge_reported_on", "is", null);
-    }
-    const { data: command, error } = await update.select("charge_enabled_session").maybeSingle();
+      .eq("device_id", deviceId)
+      .select("charge_enabled_session")
+      .maybeSingle();
 
     if (error) return json(500, { error: "Could not update charging report." });
-    if (!command) return json(409, { error: "Relay state baseline required." });
-    const leaseMs = report.ready && command.charge_enabled_session === report.session ? 15_000 : 0;
-    return json(200, { leaseMs, relayChangeOnly: true });
+    if (!command) return json(409, { error: "Device unavailable." });
+    const leaseMs = ready && command.charge_enabled_session === report.session ? 15_000 : 0;
+    return json(200, { session: report.session, leaseMs });
   }
 
   const rawReadings = Array.isArray(body)
