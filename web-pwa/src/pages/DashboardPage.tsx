@@ -104,9 +104,9 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
     try {
       const revision = commandRevision.current;
       const result = await charging(user, deviceId, signal);
-      if (signal.aborted || command.current || revision !== commandRevision.current) return 5_000;
+      if (signal.aborted || command.current || revision !== commandRevision.current) return 2_000;
       setState((previous) => keepRelay(keepReading(previous, snapshotReading(result)), result, Date.now()));
-      return 5_000;  // Sensors and relay state refresh every 5 seconds.
+      return 2_000;  // Sensors and relay state refresh every 2 seconds.
     } catch (error) {
       if (!signal.aborted) {
         if (accessLost(error)) onDenied(deviceId);
@@ -184,7 +184,8 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
         <div>
           <h2>{c.charger}</h2>
           <p role="status">{live.feedback === null ? c.chargerUnknown
-            : live.feedback ? c.chargerOn : c.chargerOff}</p>
+            : live.feedback ? (live.contactVerified ? c.chargerOn : c.chargerOnUnverified)
+            : (live.contactVerified ? c.chargerOff : c.chargerOffUnverified)}</p>
           {live.relayFault && <p className="error" role="status">{c.relayFault}</p>}
           {live.cutoff && <p className="error" role="status">{c.chargerCutoff}</p>}
           {live.session && !live.cutoff && !live.relayFault && live.feedback === false &&
