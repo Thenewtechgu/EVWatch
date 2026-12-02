@@ -88,16 +88,29 @@ export function LoginPage({ initialSignUp = false, onBackToHome }: LoginPageProp
     setError(null);
     setResetSuccess(false);
     const cleaned = resetEmail.trim();
-    if (!cleaned.includes("@")) {
+    // Username-only accounts use a placeholder address that can't receive mail.
+    if (!cleaned.includes("@") || cleaned.toLowerCase().endsWith("@users.batterysafe.app")) {
       setError(t.resetUsernameNote);
       return;
     }
     setLoading(true);
     try {
-      await sendPasswordResetEmail(auth, cleaned);
+      // Firebase guide: send the reset email in the user's language and link back to sign-in.
+      auth.languageCode = lang;
+      await sendPasswordResetEmail(auth, cleaned, { url: `${location.origin}/#login`, handleCodeInApp: false });
       setResetSuccess(true);
     } catch (err) {
-      setError(lang === "vi" ? "Không thể gửi email đặt lại mật khẩu." : "Could not send the password reset email.");
+      const code = (err as { code?: string }).code;
+      if (code === "auth/user-not-found") {
+        // Same answer as success, so the form can't reveal which emails have accounts.
+        setResetSuccess(true);
+      } else if (code === "auth/invalid-email" || code === "auth/missing-email") {
+        setError(lang === "vi" ? "Nhập địa chỉ email hợp lệ." : "Enter a valid email address.");
+      } else if (code === "auth/too-many-requests") {
+        setError(lang === "vi" ? "Đã gửi quá nhiều yêu cầu. Hãy thử lại sau." : "Too many requests. Try again later.");
+      } else {
+        setError(lang === "vi" ? "Không thể gửi email đặt lại mật khẩu. Kiểm tra kết nối và thử lại." : "Couldn’t send the reset email. Check your connection and try again.");
+      }
     } finally {
       setLoading(false);
     }

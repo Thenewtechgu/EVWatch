@@ -68,6 +68,8 @@ export type Charging = {
   pending?: boolean;
   /** Red cutoff latched on the board. */
   cutoff?: boolean | null;
+  /** Startup system check: "pass" or comma-separated failed items. */
+  selfTest?: string | null;
   relayReportedAt?: string | null;
   ready: boolean;
   requestedOn: boolean;
@@ -94,8 +96,9 @@ export function snapshotReading({ sensorSnapshot, sampleEpochSec }: Charging): R
   };
 }
 
-export type DeviceShare = { recipient_uid: string; can_control_charger: boolean };
-export type PendingShare = DeviceShare & { recipient_name: string };
+/** recipient_uid is only used to address API calls; show recipient_name. */
+export type DeviceShare = { recipient_uid: string; can_control_charger: boolean; recipient_name?: string | null };
+export type PendingShare = DeviceShare;
 export type ShareRecipient = { uid: string; name: string };
 export type IncomingShare = { id: string; device_name: string; sender_name: string; can_control_charger: boolean };
 
@@ -127,4 +130,13 @@ export function provisionExistingDevice(user: User, device: Device, signal: Abor
   return request<{ deviceId: string; deviceKey: string }>(user, "claim", {}, signal, {
     deviceId: device.device_id, name: device.name || device.device_id,
   });
+}
+
+/** The phone number saved on the account (typed once, no SMS), or null if none yet. */
+export async function getProfilePhone(user: User, signal?: AbortSignal) {
+  return (await request<{ phone: string | null }>(user, "profile", {}, signal)).phone;
+}
+
+export async function saveProfilePhone(user: User, phone: string, signal?: AbortSignal) {
+  return (await request<{ phone: string }>(user, "profile", {}, signal, { phone })).phone;
 }

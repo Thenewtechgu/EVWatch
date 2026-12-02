@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { signOut, type User } from "firebase/auth";
-import { Activity, CircleAlert, RefreshCw, Thermometer, Wind } from "lucide-react";
+import { Activity, CircleAlert, Thermometer, Wind } from "lucide-react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Reconnect } from "./Reconnect";
+import { PhoneLinkPage } from "./PhoneLinkPage";
 import { FamilySharing, ShareInbox } from "./FamilySharing";
 import { Header } from "../components";
 import { useI18n } from "../i18n/I18nContext";
@@ -103,15 +104,15 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
     try {
       const revision = commandRevision.current;
       const result = await charging(user, deviceId, signal);
-      if (signal.aborted || command.current || revision !== commandRevision.current) return 30_000;
+      if (signal.aborted || command.current || revision !== commandRevision.current) return 5_000;
       setState((previous) => keepRelay(keepReading(previous, snapshotReading(result)), result, Date.now()));
-      return canControl && result.session ? 5_000 : 30_000;
+      return 5_000;  // Sensors and relay state refresh every 5 seconds.
     } catch (error) {
       if (!signal.aborted) {
         if (accessLost(error)) onDenied(deviceId);
         else setState((previous) => ({ ...previous, relayFailed: true }));
       }
-      return 30_000;
+      return 5_000;
     }
   }), [user, deviceId, refresh, canControl, onDenied]);
 
@@ -176,6 +177,25 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
   const showSaved = state.saved || !live.freshTelemetry;
   return (
     <>
+      <section className="panel charger-panel">
+        <div>
+          <h2>{c.charger}</h2>
+          <p role="status">{live.feedback === null ? c.chargerUnknown
+            : live.feedback ? c.chargerOn : c.chargerOff}</p>
+          {live.relayFault && <p className="error" role="status">{c.relayFault}</p>}
+          {live.cutoff && <p className="error" role="status">{c.chargerCutoff}</p>}
+          {live.queued && <p role="status">{c.chargerQueued}</p>}
+          {state.relay?.response.selfTest && <p role="status" className={state.relay.response.selfTest === "pass" ? undefined : "error"}>
+            {state.relay.response.selfTest === "pass" ? c.selfTestPassed
+              : c.selfTestFailed + " " + state.relay.response.selfTest.replace(/,/g, ", ").replace(/_/g, " ")}
+          </p>}
+          {commandFailed && <p className="error" role="alert">{c.chargerCommandFailed}</p>}
+        </div>
+        {canControl && <div className="actions">
+          <button className="button primary" type="button" disabled={!live.canStart || commandPending || reconnect} onClick={() => void changeCharging(true)}>{c.turnOn}</button>
+          <button className="button secondary" type="button" disabled={commandPending} onClick={() => void changeCharging(false)}>{c.turnOff}</button>
+        </div>}
+      </section>
       <section className="panel air-status">
         <div>
           <h2><Wind size={20} aria-hidden="true" />{c.airStatus}</h2>
@@ -203,33 +223,19 @@ function DeviceTelemetry({ user, device, refresh, verified, onDenied, onReconnec
           const gauge = state.unavailable?.includes(field) ? undefined : state.gauges[field];
           return <article className="panel metric" key={field}><Icon size={20} /><h2>{c[label]}</h2>
             <strong>{gauge ? number.format(gauge.value) : c.unavailable} {gauge && <small>{unit}</small>}</strong>
-            {gauge && (showSaved || now - gauge.sampledAt >= offlineAfterMs) && <small title={date.format(gauge.sampledAt)}>{c.staleReadings}</small>}
           </article>;
         })}
       </div>
-      <section className="panel charger-panel">
-        <div>
-          <h2>{c.charger}</h2>
-          <p role="status">{live.feedback === null ? c.chargerUnknown
-            : live.feedback ? (live.contactVerified ? c.chargerOn : c.chargerOnUnverified)
-            : (live.contactVerified ? c.chargerOff : c.chargerOffUnverified)}</p>
-          {live.relayFault && <p className="error" role="status">{c.relayFault}</p>}
-          {live.cutoff && <p className="error" role="status">{c.chargerCutoff}</p>}
-          {live.queued && <p role="status">{c.chargerQueued}</p>}
-          {commandFailed && <p className="error" role="alert">{c.chargerCommandFailed}</p>}
-        </div>
-        {canControl && <div className="actions">
-          <button className="button primary" type="button" disabled={!live.canStart || commandPending || reconnect} onClick={() => void changeCharging(true)}>{c.turnOn}</button>
-          <button className="button secondary" type="button" disabled={commandPending} onClick={() => void changeCharging(false)}>{c.turnOff}</button>
-        </div>}
-      </section>
       <History range={range} setRange={setRange} metric={metric} setMetric={setMetric} points={displayedHistory.points}
         stale={showSaved || state.historyFailed || displayedHistory.saved} />
     </>
   );
 }
 
-export function DashboardPage({ user }: { user: User }) {
+export function DashboardPage({ user, phone, onPhoneChanged }: {
+  user: User; phone: string | null; onPhoneChanged: (phone: string) => void;
+}) {
+  const [editingPhone, setEditingPhone] = useState(false);
   const { lang } = useI18n();
   const c = web[lang];
   const [devices, setDevices] = useState<Device[] | undefined>(() => savedDevices(user.uid));
@@ -277,6 +283,10 @@ export function DashboardPage({ user }: { user: User }) {
     });
   }, [user, refresh]);
 
+  if (editingPhone) {
+    return <PhoneLinkPage user={user} current={phone} onCancel={() => setEditingPhone(false)}
+      onSaved={(saved) => { onPhoneChanged(saved); setEditingPhone(false); }} />;
+  }
   return (
     <>
       <Header>
@@ -288,17 +298,15 @@ export function DashboardPage({ user }: { user: User }) {
       <main className="frame dashboard">
         <div className="split dashboard-title">
           <h1>{c.dashboard}</h1>
-          {telemetryConfigured && <button className="button secondary" onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={17} />{c.refresh}</button>}
         </div>
         {signOutFailed && <p className="error" role="alert">{lang === "vi" ? "Không thể đăng xuất. Hãy thử lại." : "Couldn’t sign out. Try again."}</p>}
         {failed && <p className="error" role="alert">{c.requestError}</p>}
         {telemetryConfigured && <ShareInbox user={user} onAccepted={() => setRefresh((value) => value + 1)} />}
         <section className="panel paired-devices">
-          <h2>{c.pairedDevices}</h2>
-          <label>{c.accountId}<input readOnly value={user.uid} onFocus={(event) => event.target.select()} /></label>
           {!telemetryConfigured ? <p role="status">{c.config}</p>
             : !devices ? !failed && <p role="status">{c.loading}</p>
             : !devices.length ? <div className="empty"><Activity size={30} /><h3>{c.noDevices}</h3><p>{c.phoneDetail}</p></div>
+            : devices.length === 1 ? <h2>{devices[0].name || devices[0].device_id}</h2>
             : <label className="device"><span>{c.device}</span>
               <select value={device} onChange={(event) => setDevice(event.target.value)}>
                 {devices.map((entry) => <option key={entry.device_id} value={entry.device_id}>
@@ -310,7 +318,13 @@ export function DashboardPage({ user }: { user: User }) {
           {selected?.is_owner === true && <FamilySharing key={selected.device_id} user={user} deviceId={selected.device_id} onDenied={onDenied} />}
         </section>
         {selected && <DeviceTelemetry key={selected.device_id} user={user} device={selected} refresh={refresh} verified={verified} onDenied={onDenied} onReconnect={() => setRefresh((value) => value + 1)} />}
+        <section className="panel account">
+          <h2>{c.account}</h2>
+          <p>{c.phoneNumber}: {phone ?? c.unavailable}</p>
+          <button className="button secondary" type="button" onClick={() => setEditingPhone(true)}>{c.changePhone}</button>
+        </section>
       </main>
+
     </>
   );
 }

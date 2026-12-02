@@ -41,7 +41,7 @@ export const translations = {
       "Nhập địa chỉ email đã đăng ký để nhận liên kết đặt lại mật khẩu từ Firebase.",
     sendResetEmailBtn: "Gửi email đặt lại mật khẩu",
     resetEmailSent:
-      "Đã gửi email đặt lại mật khẩu! Vui lòng kiểm tra hộp thư đến hoặc thư mục Spam.",
+      "Nếu email này có tài khoản EVWatch, bạn sẽ nhận được liên kết đặt lại mật khẩu. Hãy kiểm tra hộp thư đến và thư mục Spam.",
     resetUsernameNote:
       "Lưu ý: Đặt lại mật khẩu qua email chỉ áp dụng cho tài khoản đăng ký bằng địa chỉ email thật.",
     backToLogin: "Quay lại đăng nhập",
@@ -160,7 +160,7 @@ export const translations = {
       "Enter your registered email address to receive a Firebase password reset link.",
     sendResetEmailBtn: "Send Reset Email",
     resetEmailSent:
-      "Password reset email sent! Check your inbox or spam folder.",
+      "If this email has an EVWatch account, a password reset link is on its way. Check your inbox and spam folder.",
     resetUsernameNote:
       "Note: Email password reset only applies to accounts created with a real email address.",
     backToLogin: "Back to Sign In",

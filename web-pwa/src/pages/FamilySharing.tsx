@@ -17,6 +17,7 @@ const copy = {
     revoke: "Revoke access", cancel: "Cancel request", awaiting: "Waiting for acceptance",
     failed: "Couldn’t update sharing. Try again.", requests: "Incoming share requests",
     accept: "Accept", decline: "Decline", unavailable: "This request has expired or was changed.",
+    sharedWith: "Shared with",
   },
   vi: {
     title: "Chia sẻ thiết bị", contact: "Email hoặc số điện thoại", search: "Tìm tài khoản",
@@ -28,6 +29,7 @@ const copy = {
     revoke: "Thu hồi quyền", cancel: "Hủy yêu cầu", awaiting: "Đang chờ chấp nhận",
     failed: "Không thể cập nhật quyền chia sẻ. Hãy thử lại.", requests: "Yêu cầu chia sẻ đến",
     accept: "Chấp nhận", decline: "Từ chối", unavailable: "Yêu cầu đã hết hạn hoặc đã thay đổi.",
+    sharedWith: "Đang chia sẻ với",
   },
 };
 
@@ -134,17 +136,18 @@ export function FamilySharing({ user, deviceId, onDenied }: {
         </div>}
         {pending.length > 0 && <ul>{pending.map((entry) => (
           <li key={entry.recipient_uid}>
-            <span>{entry.recipient_name || entry.recipient_uid} · {entry.can_control_charger ? c.control : c.view} · {c.awaiting}</span>
+            <span>{entry.recipient_name || c.account} · {entry.can_control_charger ? c.control : c.view} · {c.awaiting}</span>
             <button className="button secondary" type="button" disabled={busy} onClick={() => void perform(async (signal) => {
               await cancelShare(user, deviceId, entry.recipient_uid, signal);
               if (!signal.aborted) setRevision((value) => value + 1);
             })}>{c.cancel}</button>
           </li>
         ))}</ul>}
+        {shares.length > 0 && <h3>{c.sharedWith}</h3>}
         {shares.length > 0 && <ul>{shares.map((share) => (
           <li key={share.recipient_uid}>
-            <code>{share.recipient_uid}</code>
-            <select aria-label={`${c.permission} · ${share.recipient_uid}`} disabled={busy}
+            <strong>{share.recipient_name || c.account}</strong>
+            <select aria-label={`${c.permission} · ${share.recipient_name || c.account}`} disabled={busy}
               value={String(share.can_control_charger)} onChange={(event) => update(share.recipient_uid, event.target.value === "true")}>
               <option value="false">{c.view}</option><option value="true">{c.control}</option>
             </select>

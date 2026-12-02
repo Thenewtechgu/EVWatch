@@ -85,7 +85,7 @@ export function liveStatus(state: LiveTelemetry, now: number, openedAt: number, 
   const reportedAt = Date.parse(current?.relayReportedAt ?? "");
   const relay = !state.relayFailed && current?.session && reportedAt <= now && now - reportedAt < relayFreshMs
     && now - state.relay!.receivedAt < relayFreshMs ? current : undefined;
-  const feedback = relay && typeof relay.relayFault === "boolean" && typeof relay.reportedOn === "boolean"
+  const feedback = relay?.contactVerified === true && typeof relay.relayFault === "boolean" && typeof relay.reportedOn === "boolean"
     ? relay.reportedOn : null;
   const freshDirect = !state.relayFailed && state.relayContactAt !== undefined && now - state.relayContactAt < offlineAfterMs;
   const lastContact = Math.max(openedAt, state.relayContactAt ?? 0);
@@ -94,14 +94,10 @@ export function liveStatus(state: LiveTelemetry, now: number, openedAt: number, 
     : (freshDirect || relay?.session) && !(state.relayFailed && state.historyFailed) ? "online" : "reconnecting";
   return {
     connection, freshTelemetry, feedback, relayFault: relay?.relayFault === true,
-    contactVerified: relay?.contactVerified !== false,
-    // Local control: On is a saved command, so it can be sent while the board is offline.
-    canStart: canControl && (current?.control === "local"
-      ? current.relayFault !== true && feedback !== true
-      : Boolean(relay?.ready === true && relay.session && relay.relayFault === false &&
-        feedback === false && relay.commandedOn === false && relay.requestedOn === false)),
+    canStart: canControl && relay?.control !== "local" && relay?.ready === true &&
+      relay.relayFault === false && feedback === false && relay.commandedOn === false && relay.requestedOn === false,
     queued: current?.control === "local" && current.pending === true,
-    cutoff: current?.control === "local" && current.cutoff === true,
+    cutoff: relay?.cutoff === true,
     session: relay?.session ?? null,
   };
 }
